@@ -1,0 +1,25 @@
+--echo #
+--echo # Language plugins: plugin type LANGUAGE
+--echo #
+
+--vertical_results
+SELECT
+  PLUGIN_NAME,
+  PLUGIN_VERSION,
+  PLUGIN_STATUS,
+  PLUGIN_TYPE,
+  PLUGIN_AUTHOR,
+  PLUGIN_DESCRIPTION,
+  PLUGIN_LICENSE,
+  PLUGIN_MATURITY,
+  PLUGIN_AUTH_VERSION
+FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE='LANGUAGE';
+--horizontal_results
+
+--echo # The name of the plugin is the name of the language. It is not the
+--echo # name of the library
+
+--replace_regex /\.dll/.so/
+SELECT PLUGIN_NAME, PLUGIN_LIBRARY FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE='LANGUAGE';
