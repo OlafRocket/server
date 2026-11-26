@@ -39,6 +39,7 @@
 #include <mysql/plugin_encryption.h>
 #include <mysql/plugin_data_type.h>
 #include <mysql/plugin_function.h>
+#include <mysql/plugin_language.h>
 #include "sql_plugin_compat.h"
 #include "wsrep_mysqld.h"
 
@@ -101,7 +102,8 @@ const LEX_CSTRING plugin_type_names[MYSQL_MAX_PLUGIN_TYPE_NUM]=
   { STRING_WITH_LEN("PASSWORD VALIDATION") },
   { STRING_WITH_LEN("ENCRYPTION") },
   { STRING_WITH_LEN("DATA TYPE") },
-  { STRING_WITH_LEN("FUNCTION") }
+  { STRING_WITH_LEN("FUNCTION") },
+  { STRING_WITH_LEN("LANGUAGE") }
 };
 
 extern int initialize_schema_table(void *plugin);
@@ -124,15 +126,38 @@ plugin_type_init plugin_type_initialize[MYSQL_MAX_PLUGIN_TYPE_NUM]=
 {
   0, ha_initialize_handlerton, 0, 0,initialize_schema_table,
   initialize_audit_plugin, 0, 0, 0, initialize_encryption_plugin,
-  initialize_data_type_plugin, 0
+  initialize_data_type_plugin, 0,
+  0 // LANGUAGE
 };
 
 plugin_type_init plugin_type_deinitialize[MYSQL_MAX_PLUGIN_TYPE_NUM]=
 {
   0, ha_finalize_handlerton, 0, 0, finalize_schema_table,
   finalize_audit_plugin, 0, 0, 0, finalize_encryption_plugin, 0,
-  0 // FUNCTION
+  0, // FUNCTION
+  0  // LANGUAGE
 };
+
+/*
+  Language plugins: a language answers a kind of call that it does not
+  implement with these methods.
+*/
+
+bool Language_routine::call_function(THD *, const Language_call &)
+{
+  my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+           "a function in this routine language");
+  return true;
+}
+
+
+bool Language_routine::call_procedure(THD *, const Language_call &)
+{
+  my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+           "a procedure in this routine language");
+  return true;
+}
+
 
 /*
   Defines in which order plugin types have to be initialized.
@@ -145,6 +170,7 @@ static int plugin_type_initialization_order[MYSQL_MAX_PLUGIN_TYPE_NUM]=
   MariaDB_ENCRYPTION_PLUGIN,
   MariaDB_DATA_TYPE_PLUGIN,
   MariaDB_FUNCTION_PLUGIN,
+  MariaDB_LANGUAGE_PLUGIN,
   MYSQL_STORAGE_ENGINE_PLUGIN,
   MYSQL_INFORMATION_SCHEMA_PLUGIN,
   MYSQL_FTPARSER_PLUGIN,
@@ -188,7 +214,8 @@ static int min_plugin_info_interface_version[MYSQL_MAX_PLUGIN_TYPE_NUM]=
   MariaDB_PASSWORD_VALIDATION_INTERFACE_VERSION,
   MariaDB_ENCRYPTION_INTERFACE_VERSION,
   MariaDB_DATA_TYPE_INTERFACE_VERSION,
-  MariaDB_FUNCTION_INTERFACE_VERSION
+  MariaDB_FUNCTION_INTERFACE_VERSION,
+  MariaDB_LANGUAGE_INTERFACE_VERSION
 };
 static int cur_plugin_info_interface_version[MYSQL_MAX_PLUGIN_TYPE_NUM]=
 {
@@ -203,7 +230,8 @@ static int cur_plugin_info_interface_version[MYSQL_MAX_PLUGIN_TYPE_NUM]=
   MariaDB_PASSWORD_VALIDATION_INTERFACE_VERSION,
   MariaDB_ENCRYPTION_INTERFACE_VERSION,
   MariaDB_DATA_TYPE_INTERFACE_VERSION,
-  MariaDB_FUNCTION_INTERFACE_VERSION
+  MariaDB_FUNCTION_INTERFACE_VERSION,
+  MariaDB_LANGUAGE_INTERFACE_VERSION
 };
 
 static struct
