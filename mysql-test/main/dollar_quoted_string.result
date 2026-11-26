@@ -1,0 +1,175 @@
+#
+# Dollar-quoted string literals: $$text$$ and $tag$text$tag$
+#
+# Forms of the literal
+SELECT $$abc$$ AS c;
+c
+abc
+SELECT $$$$ AS c, LENGTH($$$$) AS len;
+c	len
+	0
+SELECT $t$abc$t$ AS c;
+c
+abc
+SELECT $_Tag_1$abc$_Tag_1$ AS c;
+c
+abc
+SELECT $$a$b$$ AS c;
+c
+a$b
+SELECT $a$one $a two $$ three $b$ four$a$ AS c;
+c
+one $a two $$ three $b$ four
+# No escape processing and no doubling of quotes, in any sql_mode
+SELECT $$a\nb\\c''d""e$$ AS c;
+c
+a\nb\\c''d""e
+SELECT $$a\nb$$ = 'a\\nb' AS same;
+same
+1
+SET sql_mode=NO_BACKSLASH_ESCAPES;
+SELECT $$a\nb$$ = 'a\nb' AS same;
+same
+1
+SET sql_mode=ANSI_QUOTES;
+SELECT $$a"b"c$$ AS c;
+c
+a"b"c
+SET sql_mode=DEFAULT;
+# Text over several lines. Lines inside the text are counted
+SELECT $$line 1
+line 2
+line 3$$ AS c;
+c
+line 1
+line 2
+line 3
+SELECT $$
+x
+$$ +;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near '' at line 3
+# A string wherever a string is accepted
+SELECT CONCAT($$a$$, 'b', $x$c$x$) AS c;
+c
+abc
+SELECT 'a' $$b$$ AS c;
+c
+ab
+SELECT _latin1 $$abc$$ AS c, CHARSET(_latin1 $$abc$$) AS cs;
+c	cs
+abc	latin1
+SELECT COLLATION($$a$$) = COLLATION('a') AS same;
+same
+1
+SET @a= $$user variable$$;
+SELECT @a;
+@a
+user variable
+CREATE TABLE t1 (a VARCHAR(20) DEFAULT $$x'y'$$, b INT COMMENT $$a comment$$);
+SHOW CREATE TABLE t1;
+Table	Create Table
+t1	CREATE TABLE `t1` (
+  `a` varchar(20) DEFAULT 'x''y''',
+  `b` int(11) DEFAULT NULL COMMENT 'a comment'
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+INSERT INTO t1 (b) VALUES (1);
+SELECT * FROM t1 WHERE a = $$x'y'$$;
+a	b
+x'y'	1
+SELECT * FROM t1 WHERE a LIKE $$x%$$;
+a	b
+x'y'	1
+DROP TABLE t1;
+PREPARE stmt FROM $$SELECT 'prepared' AS c$$;
+EXECUTE stmt;
+c
+prepared
+DEALLOCATE PREPARE stmt;
+EXECUTE IMMEDIATE $q$SELECT $$nested$$ AS c$q$;
+c
+nested
+# In a view and in stored routines
+CREATE VIEW v1 AS SELECT $$say 'hi'$$ AS c;
+SHOW CREATE VIEW v1;
+View	Create View	character_set_client	collation_connection
+v1	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v1` AS select 'say \'hi\'' AS `c`	latin1	latin1_swedish_ci
+SELECT * FROM v1;
+c
+say 'hi'
+DROP VIEW v1;
+CREATE FUNCTION f1() RETURNS TEXT RETURN $$say 'hi' \n$$;
+SELECT f1();
+f1()
+say 'hi' \n
+SELECT body, body_utf8 FROM mysql.proc WHERE db = 'test' AND name = 'f1';
+body	body_utf8
+RETURN $$say 'hi' \n$$	RETURN $$say 'hi' \n$$
+SHOW CREATE FUNCTION f1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f1`() RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+RETURN $$say 'hi' \n$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+DROP FUNCTION f1;
+CREATE PROCEDURE p1()
+BEGIN
+DECLARE v TEXT DEFAULT $v$a;b$v$;
+SELECT v, $$c;d$$ AS c;
+END|
+CALL p1();
+v	c
+a;b	c;d
+CALL p1();
+v	c
+a;b	c;d
+SELECT body_utf8 FROM mysql.proc WHERE db = 'test' AND name = 'p1';
+body_utf8
+BEGIN
+DECLARE v TEXT DEFAULT $v$a;b$v$;
+SELECT v, $$c;d$$ AS c;
+END
+DROP PROCEDURE p1;
+# sql_mode=ORACLE
+SET sql_mode=ORACLE;
+SELECT $$abc$$ AS c FROM DUAL;
+c
+abc
+SELECT $$a$$ || $x$b$x$ AS c FROM DUAL;
+c
+ab
+SET sql_mode=DEFAULT;
+# Identifiers with a dollar sign that stay identifiers:
+# no second dollar sign after the tag, not at the start of a token,
+# after a dot, after @, a tag that starts with a digit, quoted names
+CREATE TABLE $t ($a INT, a$b INT, a$$ INT, a$b$ INT, `$$` INT, `$q$` INT);
+INSERT INTO $t VALUES (1, 2, 3, 4, 5, 6);
+SELECT $a, a$b, a$$, a$b$, `$$`, `$q$` FROM $t;
+$a	a$b	a$$	a$b$	$$	$q$
+1	2	3	4	5	6
+SELECT $t.$a, $t.$q$, $t.`$$` FROM $t;
+$a	$q$	$$
+1	6	5
+SELECT $a AS $x FROM $t;
+$x
+1
+DROP TABLE $t;
+SET @$u$= 7;
+SELECT @$u$;
+@$u$
+7
+SELECT $1$abc$1$;
+ERROR 42S22: Unknown column '$1$abc$1$' in 'SELECT'
+# Changed meaning: an unquoted name of the form $tag$ opens a string
+CREATE TABLE t1 (`$q$` INT);
+SELECT $q$ FROM t1;
+ERROR 42000: Unterminated dollar-quoted string near '$q$ FROM t1' at line 1
+SELECT `$q$` FROM t1;
+$q$
+DROP TABLE t1;
+# No closing delimiter. Tags are case sensitive
+SELECT $$abc;
+ERROR 42000: Unterminated dollar-quoted string near '$$abc' at line 1
+SELECT $t$abc$$;
+ERROR 42000: Unterminated dollar-quoted string near '$t$abc$$' at line 1
+SELECT $t$abc$T$;
+ERROR 42000: Unterminated dollar-quoted string near '$t$abc$T$' at line 1
+SELECT $t$abc$t;
+ERROR 42000: Unterminated dollar-quoted string near '$t$abc$t' at line 1

@@ -1739,6 +1739,126 @@ bool Lex_input_stream::get_text(Lex_string_with_metadata_st *dst, uint sep,
 }
 
 
+/**
+  Scan a dollar-quoted string literal:
+
+    $$text$$
+    $tag$text$tag$
+
+  The tag consists of ASCII letters, digits and '_' and does not start
+  with a digit. The text ends at the first occurrence of the opening
+  delimiter. It is taken as it is: no escape sequence is processed and no
+  quote is doubled, independently of sql_mode.
+
+  Called at the start of a token, when '$' has been read. If the '$' does
+  not start an opening delimiter, nothing more is read and the caller
+  scans an identifier, as before: "$a" and "$" are identifiers.
+
+  The search for the closing delimiter is done on bytes. This is safe in
+  every character set that character_set_client can be: '$' (0x24) is not
+  a trailing byte of a multi-byte character in any of them.
+
+  @param thd  Current thread
+  @param to   The text, without the delimiters
+
+  @retval 0            Not a dollar-quoted string
+  @retval TEXT_STRING  A dollar-quoted string. The token is read
+  @retval ABORT_SYM    No closing delimiter. A syntax error is reported
+*/
+
+int Lex_input_stream::scan_dollar_quoted_text(THD *thd,
+                                              Lex_string_with_metadata_st *to)
+{
+  DBUG_ASSERT(yyGetLast() == '$');
+  DBUG_ASSERT(m_tok_start + 1 == get_ptr());
+
+  const char *const end= get_end_of_query();
+  const char *text= get_ptr();                  // After the first '$'
+
+  if (text < end && *text >= '0' && *text <= '9')
+    return 0;
+  for ( ; text < end; text++)
+  {
+    const char c= *text;
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_'))
+      break;
+  }
+  if (text >= end || *text != '$')
+    return 0;                                   // "$ident": an identifier
+  text++;                                       // After "$tag$"
+
+  const char *const delim= m_tok_start;
+  const size_t delim_length= (size_t) (text - delim);
+  const char *text_end= text;
+  for ( ; ; text_end++)
+  {
+    text_end= (const char *) memchr(text_end, '$', (size_t) (end - text_end));
+    if (!text_end || (size_t) (end - text_end) < delim_length)
+    {
+      thd->parse_error("Unterminated dollar-quoted string", m_tok_start);
+      return ABORT_SYM;
+    }
+    if (!memcmp(text_end, delim, delim_length))
+      break;
+  }
+
+  const size_t length= (size_t) (text_end - text);
+  char *copy= thd->alloc(length + 1);
+  if (!copy)
+  {
+    to->set(&empty_clex_str, 0, '\0');
+    return ABORT_SYM;                           // The error flag is set
+  }
+  memcpy(copy, text, length);
+  copy[length]= '\0';
+
+  bool is_8bit= false;
+  for (const char *p= text; p < text_end; p++)
+  {
+    if (*p & 0x80)
+      is_8bit= true;
+    else if (*p == '\n')
+      yylineno++;
+  }
+  to->set(copy, length, is_8bit, '\0');
+
+  /* Read the rest of the token: the tail of the delimiter, text, delimiter */
+  skip_binary((int) (text_end + delim_length - get_ptr()));
+  m_cpp_text_start= m_cpp_tok_start + delim_length;
+  m_cpp_text_end= get_cpp_ptr() - delim_length;
+  return TEXT_STRING;
+}
+
+
+/**
+  Append a dollar-quoted string literal to the utf8 copy of a routine body:
+  the text is converted and not escaped. The delimiters consist of ASCII
+  characters and are copied with the text around the literal.
+
+  @param txt      The text of the literal, without the delimiters
+  @param cs       Character set of the text
+  @param end_ptr  End of the text in the pre-processed buffer
+*/
+
+void Lex_input_stream::body_utf8_append_dollar_quoted(const LEX_CSTRING *txt,
+                                                      CHARSET_INFO *cs,
+                                                      const char *end_ptr)
+{
+  if (!m_cpp_utf8_processed_ptr)
+    return;
+  uint errors;
+  uint32 cnv_length= my_convert(m_body_utf8_ptr,
+                                (uint32) (txt->length / cs->mbminlen *
+                                          my_charset_utf8mb3_general_ci.mbmaxlen),
+                                &my_charset_utf8mb3_general_ci,
+                                txt->str, (uint32) txt->length, cs, &errors);
+  m_body_utf8_ptr+= cnv_length;
+  *m_body_utf8_ptr= 0;
+  m_cpp_utf8_processed_ptr= end_ptr;
+}
+
+
 /*
 ** Calc type of integer; long integer, longlong integer or real.
 ** Returns smallest type that match the string.
@@ -2087,6 +2207,24 @@ int Lex_input_stream::lex_one_token(YYSTYPE *yylval, THD *thd)
       restart_token();
       c= yyGet();
       state= (enum my_lex_states) state_map[c];
+      if (c == '$')
+      {
+        /* $$text$$ or $tag$text$tag$: a string. Otherwise an identifier */
+        if ((tokval= scan_dollar_quoted_text(thd,
+                                            &yylval->lex_string_with_metadata)))
+        {
+          if (tokval == TEXT_STRING)
+          {
+            body_utf8_append(m_cpp_text_start);
+            body_utf8_append_dollar_quoted(&yylval->lex_string_with_metadata,
+                                           m_underscore_cs ? m_underscore_cs :
+                                                             cs,
+                                           m_cpp_text_end);
+            m_underscore_cs= NULL;
+          }
+          return tokval;
+        }
+      }
       break;
     case MY_LEX_ESCAPE:
       if (!eof() && yyGet() == 'N')

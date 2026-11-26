@@ -2961,6 +2961,9 @@ public:
   void body_utf8_start(THD *thd, const char *begin_ptr);
   void body_utf8_append(const char *ptr);
   void body_utf8_append(const char *ptr, const char *end_ptr);
+  void body_utf8_append_dollar_quoted(const LEX_CSTRING *txt,
+                                      CHARSET_INFO *cs,
+                                      const char *end_ptr);
   void body_utf8_append_ident(THD *thd,
                               const Lex_string_with_metadata_st *txt,
                               const char *end_ptr);
@@ -2984,6 +2987,7 @@ private:
 
   bool get_text(Lex_string_with_metadata_st *to,
                 uint sep, int pre_skip, int post_skip);
+  int scan_dollar_quoted_text(THD *thd, Lex_string_with_metadata_st *to);
 
   void add_digest_token(uint token, LEX_YYSTYPE yylval);
 

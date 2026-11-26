@@ -1,0 +1,119 @@
+--echo #
+--echo # Dollar-quoted string literals: \$\$text\$\$ and \$tag\$text\$tag\$
+--echo #
+
+--echo # Forms of the literal
+
+SELECT $$abc$$ AS c;
+SELECT $$$$ AS c, LENGTH($$$$) AS len;
+SELECT $t$abc$t$ AS c;
+SELECT $_Tag_1$abc$_Tag_1$ AS c;
+SELECT $$a$b$$ AS c;
+SELECT $a$one $a two $$ three $b$ four$a$ AS c;
+
+--echo # No escape processing and no doubling of quotes, in any sql_mode
+
+SELECT $$a\nb\\c''d""e$$ AS c;
+SELECT $$a\nb$$ = 'a\\nb' AS same;
+SET sql_mode=NO_BACKSLASH_ESCAPES;
+SELECT $$a\nb$$ = 'a\nb' AS same;
+SET sql_mode=ANSI_QUOTES;
+SELECT $$a"b"c$$ AS c;
+SET sql_mode=DEFAULT;
+
+--echo # Text over several lines. Lines inside the text are counted
+
+SELECT $$line 1
+line 2
+line 3$$ AS c;
+--error ER_PARSE_ERROR
+SELECT $$
+x
+$$ +;
+
+--echo # A string wherever a string is accepted
+
+SELECT CONCAT($$a$$, 'b', $x$c$x$) AS c;
+SELECT 'a' $$b$$ AS c;
+SELECT _latin1 $$abc$$ AS c, CHARSET(_latin1 $$abc$$) AS cs;
+SELECT COLLATION($$a$$) = COLLATION('a') AS same;
+SET @a= $$user variable$$;
+SELECT @a;
+
+CREATE TABLE t1 (a VARCHAR(20) DEFAULT $$x'y'$$, b INT COMMENT $$a comment$$);
+SHOW CREATE TABLE t1;
+INSERT INTO t1 (b) VALUES (1);
+SELECT * FROM t1 WHERE a = $$x'y'$$;
+SELECT * FROM t1 WHERE a LIKE $$x%$$;
+DROP TABLE t1;
+
+PREPARE stmt FROM $$SELECT 'prepared' AS c$$;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+EXECUTE IMMEDIATE $q$SELECT $$nested$$ AS c$q$;
+
+--echo # In a view and in stored routines
+
+CREATE VIEW v1 AS SELECT $$say 'hi'$$ AS c;
+SHOW CREATE VIEW v1;
+SELECT * FROM v1;
+DROP VIEW v1;
+
+CREATE FUNCTION f1() RETURNS TEXT RETURN $$say 'hi' \n$$;
+SELECT f1();
+SELECT body, body_utf8 FROM mysql.proc WHERE db = 'test' AND name = 'f1';
+SHOW CREATE FUNCTION f1;
+DROP FUNCTION f1;
+
+delimiter |;
+CREATE PROCEDURE p1()
+BEGIN
+  DECLARE v TEXT DEFAULT $v$a;b$v$;
+  SELECT v, $$c;d$$ AS c;
+END|
+delimiter ;|
+CALL p1();
+CALL p1();
+SELECT body_utf8 FROM mysql.proc WHERE db = 'test' AND name = 'p1';
+DROP PROCEDURE p1;
+
+--echo # sql_mode=ORACLE
+
+SET sql_mode=ORACLE;
+SELECT $$abc$$ AS c FROM DUAL;
+SELECT $$a$$ || $x$b$x$ AS c FROM DUAL;
+SET sql_mode=DEFAULT;
+
+--echo # Identifiers with a dollar sign that stay identifiers:
+--echo # no second dollar sign after the tag, not at the start of a token,
+--echo # after a dot, after @, a tag that starts with a digit, quoted names
+
+CREATE TABLE $t ($a INT, a$b INT, a$$ INT, a$b$ INT, `$$` INT, `$q$` INT);
+INSERT INTO $t VALUES (1, 2, 3, 4, 5, 6);
+SELECT $a, a$b, a$$, a$b$, `$$`, `$q$` FROM $t;
+SELECT $t.$a, $t.$q$, $t.`$$` FROM $t;
+SELECT $a AS $x FROM $t;
+DROP TABLE $t;
+SET @$u$= 7;
+SELECT @$u$;
+--error ER_BAD_FIELD_ERROR
+SELECT $1$abc$1$;
+
+--echo # Changed meaning: an unquoted name of the form \$tag\$ opens a string
+
+CREATE TABLE t1 (`$q$` INT);
+--error ER_PARSE_ERROR
+SELECT $q$ FROM t1;
+SELECT `$q$` FROM t1;
+DROP TABLE t1;
+
+--echo # No closing delimiter. Tags are case sensitive
+
+--error ER_PARSE_ERROR
+SELECT $$abc;
+--error ER_PARSE_ERROR
+SELECT $t$abc$$;
+--error ER_PARSE_ERROR
+SELECT $t$abc$T$;
+--error ER_PARSE_ERROR
+SELECT $t$abc$t;
