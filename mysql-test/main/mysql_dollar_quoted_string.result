@@ -1,0 +1,43 @@
+#
+# Dollar-quoted string literals in the command line client
+#
+# Inside the string the client finds no statement delimiter, no quote,
+# no comment and no client command, and keeps the lines as they are.
+# The statement delimiter has priority over the opening delimiter.
+c
+it's; "half\n  # no comment\n    -- no comment either; /* nor this\n\\not a command
+c
+\ndef f(x):\n    return x * 2;   # a ';' and a '\n\n
+c
+after
+a
+a
+b
+b;
+c
+2
+c
+1
+c
+a$$b
+c
+back
+# The same with --comments
+c
+it's; "half\n  # no comment\n    -- no comment either; /* nor this\n\\not a command
+c
+\ndef f(x):\n    return x * 2;   # a ';' and a '\n\n
+c
+after
+a
+a
+b
+b;
+c
+2
+c
+1
+c
+a$$b
+c
+back

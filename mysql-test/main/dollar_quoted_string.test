@@ -103,17 +103,41 @@ SELECT $1$abc$1$;
 
 CREATE TABLE t1 (`$q$` INT);
 --error ER_PARSE_ERROR
-SELECT $q$ FROM t1;
+EXECUTE IMMEDIATE 'SELECT $q$ FROM t1';
 SELECT `$q$` FROM t1;
 DROP TABLE t1;
 
---echo # No closing delimiter. Tags are case sensitive
+--echo # No closing delimiter. Tags are case sensitive.
+--echo # The statements are passed in a quoted string: mysqltest itself
+--echo # reads a dollar-quoted string up to its closing delimiter
 
 --error ER_PARSE_ERROR
-SELECT $$abc;
+EXECUTE IMMEDIATE 'SELECT $$abc';
 --error ER_PARSE_ERROR
-SELECT $t$abc$$;
+EXECUTE IMMEDIATE 'SELECT $t$abc$$';
 --error ER_PARSE_ERROR
-SELECT $t$abc$T$;
+EXECUTE IMMEDIATE 'SELECT $t$abc$T$';
 --error ER_PARSE_ERROR
-SELECT $t$abc$t;
+EXECUTE IMMEDIATE 'SELECT $t$abc$t';
+
+--echo # Text that mysqltest must not interpret: statement delimiters,
+--echo # quotes, starts of comments, leading spaces of a line
+
+SELECT $$it's; "half
+  # no comment
+    -- no comment either; /* nor this
+\not a command$$ AS c;
+SELECT $py$
+def f(x):
+    return x * 2;   # a ';' and a '
+$py$ AS c;
+SELECT $$a$$ AS a; SELECT $t$b;$t$ AS b;
+
+--echo # The statement delimiter of the client has priority over the
+--echo # opening delimiter. A string with a tag can contain it
+
+delimiter $$;
+SELECT 1 AS c$$
+SELECT $t$a$$b$t$ AS c$$
+delimiter ;$$
+SELECT $$back$$ AS c;

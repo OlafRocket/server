@@ -159,17 +159,56 @@ SELECT $1$abc$1$;
 ERROR 42S22: Unknown column '$1$abc$1$' in 'SELECT'
 # Changed meaning: an unquoted name of the form $tag$ opens a string
 CREATE TABLE t1 (`$q$` INT);
-SELECT $q$ FROM t1;
+EXECUTE IMMEDIATE 'SELECT $q$ FROM t1';
 ERROR 42000: Unterminated dollar-quoted string near '$q$ FROM t1' at line 1
 SELECT `$q$` FROM t1;
 $q$
 DROP TABLE t1;
-# No closing delimiter. Tags are case sensitive
-SELECT $$abc;
+# No closing delimiter. Tags are case sensitive.
+# The statements are passed in a quoted string: mysqltest itself
+# reads a dollar-quoted string up to its closing delimiter
+EXECUTE IMMEDIATE 'SELECT $$abc';
 ERROR 42000: Unterminated dollar-quoted string near '$$abc' at line 1
-SELECT $t$abc$$;
+EXECUTE IMMEDIATE 'SELECT $t$abc$$';
 ERROR 42000: Unterminated dollar-quoted string near '$t$abc$$' at line 1
-SELECT $t$abc$T$;
+EXECUTE IMMEDIATE 'SELECT $t$abc$T$';
 ERROR 42000: Unterminated dollar-quoted string near '$t$abc$T$' at line 1
-SELECT $t$abc$t;
+EXECUTE IMMEDIATE 'SELECT $t$abc$t';
 ERROR 42000: Unterminated dollar-quoted string near '$t$abc$t' at line 1
+# Text that mysqltest must not interpret: statement delimiters,
+# quotes, starts of comments, leading spaces of a line
+SELECT $$it's; "half
+  # no comment
+    -- no comment either; /* nor this
+\not a command$$ AS c;
+c
+it's; "half
+  # no comment
+    -- no comment either; /* nor this
+\not a command
+SELECT $py$
+def f(x):
+    return x * 2;   # a ';' and a '
+$py$ AS c;
+c
+
+def f(x):
+    return x * 2;   # a ';' and a '
+
+SELECT $$a$$ AS a;
+a
+a
+SELECT $t$b;$t$ AS b;
+b
+b;
+# The statement delimiter of the client has priority over the
+# opening delimiter. A string with a tag can contain it
+SELECT 1 AS c$$
+c
+1
+SELECT $t$a$$b$t$ AS c$$
+c
+a$$b
+SELECT $$back$$ AS c;
+c
+back

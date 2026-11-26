@@ -1,0 +1,31 @@
+--source include/not_embedded.inc
+
+--echo #
+--echo # Dollar-quoted string literals in the command line client
+--echo #
+--echo # Inside the string the client finds no statement delimiter, no quote,
+--echo # no comment and no client command, and keeps the lines as they are.
+--echo # The statement delimiter has priority over the opening delimiter.
+
+--write_file $MYSQLTEST_VARDIR/tmp/dollar_quoted_string.sql
+SELECT $$it's; "half
+  # no comment
+    -- no comment either; /* nor this
+\not a command$$ AS c;
+SELECT $py$
+def f(x):
+    return x * 2;   # a ';' and a '
+
+$py$ AS c;
+SELECT 'after' AS c; SELECT $$a$$ AS a; SELECT $t$b;$t$ AS b;
+SELECT $a AS c FROM (SELECT 2 AS $a) dt;
+delimiter $$
+SELECT 1 AS c$$
+SELECT $t$a$$b$t$ AS c$$
+delimiter ;
+SELECT $$back$$ AS c;
+EOF
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/dollar_quoted_string.sql
+--echo # The same with --comments
+--exec $MYSQL --comments test < $MYSQLTEST_VARDIR/tmp/dollar_quoted_string.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/dollar_quoted_string.sql

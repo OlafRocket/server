@@ -215,6 +215,7 @@ static void my_vidattr(chtype attrs)
 #endif
 
 #include "completion_hash.h"
+#include "dollar_quote.h"
 #include <welcome_copyright_notice.h> // ORACLE_WELCOME_COPYRIGHT_NOTICE
 
 #define PROMPT_CHAR '\\'
@@ -2382,8 +2383,9 @@ static int read_and_execute(bool interactive)
 			     !in_string ? "    -> " :
 			     in_string == '\'' ?
 			     "    '> " : (in_string == '`' ?
-			     "    `> " :
-			     "    \"> "));
+			     "    `> " : (in_string == '$' ?
+			     "    $> " :
+			     "    \"> ")));
       if (opt_outfile && glob_buffer.is_empty())
 	fflush(OUTFILE);
 
@@ -2631,11 +2633,19 @@ static COMMANDS *find_command(char *name)
 }
 
 
+/*
+  The opening delimiter of the dollar-quoted string that add_line() is in.
+  add_line() marks this state with '$' in *in_string. The string can extend
+  over several lines.
+*/
+static String dollar_quote_delimiter;
+
 static bool add_line(String &buffer, char *line, size_t line_length,
                      char *in_string, bool *ml_comment,
                      ss_comment_type *ss_comment, bool truncated)
 {
   uchar inchar;
+  size_t dollar_length;
   char buff[80], *pos, *out;
   COMMANDS *com;
   bool need_space= 0;
@@ -2677,6 +2687,26 @@ static bool add_line(String &buffer, char *line, size_t line_length,
       continue;
     }
 #endif
+    if (*in_string == '$')
+    {
+      /*
+        In a dollar-quoted string every character is text, up to the
+        closing delimiter: no statement delimiter, no quote, no comment,
+        no client command.
+      */
+      dollar_length= dollar_quote_delimiter.length();
+      if (inchar == '$' && (size_t) (end_of_line - pos) >= dollar_length &&
+          !memcmp(pos, dollar_quote_delimiter.ptr(), dollar_length))
+      {
+        memmove(out, pos, dollar_length);
+        out+= dollar_length;
+        pos+= dollar_length - 1;
+        *in_string= 0;
+      }
+      else
+        *out++= (char) inchar;
+      continue;
+    }
     if (!*ml_comment && inchar == '\\' && *in_string != '`' &&
         !(*in_string == '"' &&
           (mysql.server_status & SERVER_STATUS_ANSI_QUOTES)) &&
@@ -2874,6 +2904,24 @@ static bool add_line(String &buffer, char *line, size_t line_length,
       // so using the 'line' buffer to edit data in place is ok.
       need_space= 1;
     }      
+    else if (!*ml_comment && !*in_string && *ss_comment != SSC_HINT &&
+             inchar == '$' &&
+             dollar_quote_can_start_after(pos > line ? (uchar) pos[-1] : 0) &&
+             (dollar_length= dollar_quote_delimiter_length(pos, end_of_line)))
+    {
+      /*
+        Start of a dollar-quoted string: $$ or $tag$. The statement
+        delimiter was tested before, it has priority.
+      */
+      dollar_quote_delimiter.copy(pos, dollar_length, charset_info);
+      if (need_space)
+        *out++= ' ';
+      need_space= 0;
+      memmove(out, pos, dollar_length);
+      out+= dollar_length;
+      pos+= dollar_length - 1;
+      *in_string= '$';
+    }
     else
     {						// Add found char to buffer
       if (!*in_string && inchar == '/' && pos[1] == '*')

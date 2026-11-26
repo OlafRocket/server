@@ -41,6 +41,7 @@
 #include <sql_common.h>
 #include <m_ctype.h>
 #include "client_metadata.h"
+#include "dollar_quote.h"
 #include <my_dir.h>
 #include <hash.h>
 #include <stdarg.h>
@@ -9900,6 +9901,35 @@ static inline bool is_escape_char(char c, char in_string)
 static size_t read_command_buflen= 0;
 static const size_t max_multibyte_length= 6;
 
+
+/**
+  Whether the text read so far starts with a mysqltest command (let, eval,
+  echo, delimiter, ...), as get_command_type() decides it.
+
+  Such a line is text of mysqltest, not SQL: "$a$" in it is the variable
+  $a and a dollar sign, as in "let $c= $a$b;" and "delimiter $$;", and
+  not the start of a dollar-quoted string.
+
+  @param buf  Start of the text
+  @param end  End of the text
+*/
+
+static bool starts_with_mysqltest_command(const char *buf, const char *end)
+{
+  char word[64];
+  const char *p;
+  while (buf < end && my_isspace(charset_info, *buf))
+    buf++;
+  for (p= buf; p < end && !my_isspace(charset_info, *p) && *p != '(' ; p++)
+  {}
+  size_t length= (size_t) (p - buf);
+  if (!length || length >= sizeof(word))
+    return false;
+  memcpy(word, buf, length);
+  word[length]= 0;
+  return find_type(word, &command_typelib, FIND_TYPE_NO_PREFIX) > 0;
+}
+
 int read_line()
 {
   char c, last_quote=0, last_char= 0;
@@ -9907,9 +9937,17 @@ int read_line()
   char *buf_end= read_command_buf + read_command_buflen - max_multibyte_length;
   int skip_char= 0;
   my_bool have_slash= FALSE;
+  /*
+    Dollar-quoted string, see dollar_quote.h. Offsets in read_command_buf:
+    the '$' that can start an opening delimiter (-1 if there is none),
+    and for state R_DOLLAR_Q the length of the opening delimiter.
+  */
+  my_ptrdiff_t dollar_start= -1;
+  size_t dollar_length= 0;
   
   enum {R_NORMAL, R_Q, R_SLASH_IN_Q,
-        R_COMMENT, R_LINE_START, R_CSTYLE_COMMENT, R_HINT} state= R_LINE_START;
+        R_COMMENT, R_LINE_START, R_CSTYLE_COMMENT, R_HINT,
+        R_DOLLAR_Q} state= R_LINE_START;
   DBUG_ENTER("read_line");
 
   *p= 0;
@@ -9970,12 +10008,35 @@ int read_line()
     switch(state) {
     case R_NORMAL:
     case R_HINT:
+      /* A character that is not part of a tag: no opening delimiter */
+      if (dollar_start >= 0 && c != '$' &&
+          !dollar_quote_is_tag_char(c, p - read_command_buf ==
+                                       dollar_start + 1))
+        dollar_start= -1;
+
       if (end_of_query(c))
       {
 	*p= 0;
         DBUG_PRINT("exit", ("Found delimiter '%s' at line %d",
                             delimiter, cur_file->lineno));
         goto ret;
+      }
+      else if (c == '$' && dollar_start >= 0)
+      {
+        /* "$$" or "$tag$": start of a dollar-quoted string, in SQL only */
+        if (starts_with_mysqltest_command(read_command_buf, p))
+          dollar_start= -1;
+        else
+        {
+          dollar_length= (size_t) (p - read_command_buf - dollar_start) + 1;
+          state= R_DOLLAR_Q;
+        }
+      }
+      else if (c == '$' && state == R_NORMAL &&
+               dollar_quote_can_start_after((uchar) last_char))
+      {
+        /* Possibly the start of an opening delimiter */
+        dollar_start= p - read_command_buf;
       }
       else if ((c == '{' &&
                 (!my_strnncoll_simple(charset_info, (const uchar*) "while", 5,
@@ -10089,7 +10150,28 @@ int read_line()
 	state= R_Q;
       }
       else
+      {
 	state= R_NORMAL;
+        if (c == '$')
+          dollar_start= p - read_command_buf;
+      }
+      break;
+
+    case R_DOLLAR_Q:
+      /*
+        Everything is text up to the closing delimiter, which is equal to
+        the opening one and does not overlap it. The characters before c
+        are in the buffer.
+      */
+      if (c == '$' &&
+          p - read_command_buf - (my_ptrdiff_t) (dollar_length - 1) >=
+            dollar_start + (my_ptrdiff_t) dollar_length &&
+          !memcmp(p - (dollar_length - 1), read_command_buf + dollar_start,
+                  dollar_length - 1))
+      {
+        state= R_NORMAL;
+        dollar_start= -1;
+      }
       break;
 
     case R_Q:
@@ -10160,6 +10242,9 @@ ret:
   That is: After newline, all spaces need to be skipped
   unless the previous char was a quote
 
+  A dollar-quoted string is copied as it is, like a quoted string:
+  its lines keep their leading spaces.
+
   This is due to an old bug that has now been fixed, but the
   version 1 output format is preserved by using this function
 
@@ -10170,6 +10255,8 @@ void convert_to_format_v1(char* query, char **end)
   int last_c_was_quote= 0;
   char *p= query, *to= query;
   char last_c;
+  size_t dollar_length;
+  const char *dollar_end;
 
   while (p <= *end)
   {
@@ -10194,6 +10281,17 @@ void convert_to_format_v1(char* query, char **end)
 
       *to++ = *p++;
 
+      last_c_was_quote= 1;
+    }
+    else if (*p == '$' &&
+             dollar_quote_can_start_after(p > query ? (uchar) p[-1] : 0) &&
+             (dollar_length= dollar_quote_delimiter_length(p, *end)) &&
+             (dollar_end= dollar_quote_find_end(p, dollar_length, *end)))
+    {
+      size_t length= (size_t) (dollar_end - p);
+      memmove(to, p, length);
+      to+= length;
+      p+= length;
       last_c_was_quote= 1;
     }
     else
