@@ -36,6 +36,7 @@
 #include "sp_pcontext.h"
 #include "sp_rcontext.h"
 #include "sp_cache.h"
+#include <mysql/plugin_language.h>
 #include "set_var.h"
 #include "sql_parse.h"                          // cleanup_items
 #include "sql_base.h"                           // close_thread_tables
@@ -969,7 +970,8 @@ bool sp_head::resolve_language(THD *thd)
   DBUG_ASSERT(is_external());
   plugin_ref plugin= my_plugin_lock_by_name(thd, &m_chistics.language,
                                             MariaDB_LANGUAGE_PLUGIN);
-  if (!plugin)
+  /* A plugin that is being uninstalled is found by name: it is not usable */
+  if (!plugin || plugin_state(plugin) != PLUGIN_IS_READY)
   {
     my_error(ER_PLUGIN_IS_NOT_LOADED, MYF(0), m_chistics.language.str);
     return true;
@@ -981,6 +983,114 @@ bool sp_head::resolve_language(THD *thd)
 }
 
 
+/**
+  Compile the body of a routine in an external language.
+
+  Called after the definition has been parsed: when CREATE is executed,
+  where an error refuses the statement, and when the routine is loaded
+  into the routine cache of a session.
+
+  The language plugin is looked up by the name of the language. If it is
+  not installed, the routine stays without a compiled body: it can be
+  shown and dropped, and a call fails with ER_PLUGIN_IS_NOT_LOADED.
+
+  @retval false  OK, or the language plugin is not installed
+  @retval true   The body does not compile. The plugin has reported an error
+*/
+
+bool sp_head::compile_external(THD *thd)
+{
+  DBUG_ASSERT(is_external());
+  DBUG_ASSERT(!m_language_routine && !m_language_plugin);
+
+  /* No LEX: the reference belongs to this object, not to a statement */
+  plugin_ref plugin= my_plugin_lock_by_name(NULL, &m_chistics.language,
+                                            MariaDB_LANGUAGE_PLUGIN);
+  if (!plugin)
+    return false;
+  if (plugin_state(plugin) != PLUGIN_IS_READY)
+  {
+    /* The plugin is being uninstalled: no new user */
+    plugin_unlock(NULL, plugin);
+    return false;
+  }
+
+  Language_handler *handler=
+    reinterpret_cast<st_mariadb_language*>(plugin_decl(plugin)->info)->handler;
+  Stored_program_creation_ctx *creation_ctx= get_creation_ctx();
+
+  Language_routine_def def;
+  def.kind= m_handler;
+  def.db= m_db;
+  def.name= m_name;
+  def.body= m_body;
+  def.body_charset= creation_ctx ? creation_ctx->get_client_cs() :
+                                   thd->variables.character_set_client;
+  def.params= m_pcont;
+  def.returns= m_handler->type() == SP_TYPE_FUNCTION ?
+               &m_return_field_def : NULL;
+  def.chistics= &m_chistics;
+  def.sql_mode= m_sql_mode;
+  def.aggregate= m_chistics.agg_type == GROUP_AGGREGATE;
+
+  Language_routine *routine= handler->compile(thd, def);
+  if (!routine)
+  {
+    /* The plugin must report an error. Make sure that there is one */
+    if (!thd->is_error())
+      my_error(ER_SP_STORE_FAILED, MYF(0), m_handler->type_str(), m_name.str);
+    plugin_unlock(NULL, plugin);
+    return true;
+  }
+  m_language_routine= routine;
+  m_language_plugin= plugin;
+  return false;
+}
+
+
+/**
+  Run the body of a routine in an external language: the counterpart of
+  the loop over the instructions of a routine in SQL in sp_head::execute().
+
+  The server has stored the arguments in the fields of the parameters
+  (thd->spcont). A function stores its result in the field of the return
+  value, with the rules of an assignment to a variable of a routine:
+  in strict mode a value that does not fit is an error.
+
+  @retval false  OK
+  @retval true   Error, reported
+*/
+
+bool sp_head::execute_external(THD *thd)
+{
+  sp_rcontext *ctx= thd->spcont;
+
+  if (!m_language_routine)
+  {
+    my_error(ER_PLUGIN_IS_NOT_LOADED, MYF(0), m_chistics.language.str);
+    return true;
+  }
+
+  Language_call call;
+  call.params= ctx;
+  call.return_value= NULL;
+
+  if (m_handler->type() != SP_TYPE_FUNCTION)
+    return m_language_routine->call_procedure(thd, call) || thd->is_error();
+
+  call.return_value= ctx->return_value_fld();
+  DBUG_ASSERT(call.return_value);
+  {
+    Sp_eval_expr_state state(thd);
+    if (m_language_routine->call_function(thd, call) || thd->is_error())
+      return true;
+  }
+  ctx->return_value_is_set();
+  ctx->quit_func= true;
+  return false;
+}
+
+
 sp_head::~sp_head()
 {
   sp_instr *i;
@@ -988,6 +1098,20 @@ sp_head::~sp_head()
 
   /* sp_head::restore_thd_mem_root() must already have been called. */
   DBUG_ASSERT(m_thd == NULL);
+
+  /*
+    A routine in an external language: delete the compiled body, which is
+    code of the language plugin, and release the plugin after that. The
+    plugin can be unloaded as soon as the reference is released, so this
+    is done here, in the server, when no code of the plugin is running.
+  */
+  delete m_language_routine;
+  m_language_routine= NULL;
+  if (m_language_plugin)
+  {
+    plugin_unlock(NULL, m_language_plugin);
+    m_language_plugin= NULL;
+  }
 
   for (uint ip = 0 ; (i = get_instr(ip)) ; ip++)
     delete i;
@@ -1226,14 +1350,6 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
 
   opt_trace_disable_if_no_security_context_access(thd);
 
-  if (is_external())
-  {
-    /* The dispatch to the language plugin is not implemented yet */
-    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
-             "the execution of a routine in an external language");
-    DBUG_RETURN(TRUE);
-  }
-
   /* init per-instruction memroot */
   init_sql_alloc(key_memory_sp_head_execute_root, &execute_mem_root,
                  MEM_ROOT_BLOCK_SIZE, 0, MYF(0));
@@ -1356,7 +1472,16 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
   thd->profiling.discard_current_query();
 #endif
   sp_instr *i;
+  i= NULL;
   DEBUG_SYNC(thd, "sp_head_execute_before_loop");
+  /*
+    A routine in an external language has no instructions: the language
+    plugin runs the body. Everything around the loop is the same; "i"
+    stays NULL, which the code after the loop takes as "no instruction".
+  */
+  if (is_external())
+    err_status= execute_external(thd);
+  else
   do
   {
 #if defined(ENABLED_PROFILING)

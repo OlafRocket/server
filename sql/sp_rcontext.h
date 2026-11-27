@@ -268,6 +268,15 @@ public:
   bool is_return_value_set() const
   { return m_return_value_set; }
 
+  /*
+    For a function in an external language: the language plugin stores the
+    result in the field itself, and the server marks it as set.
+  */
+  Field *return_value_fld() const
+  { return m_return_value_fld; }
+  void return_value_is_set()
+  { m_return_value_set= true; }
+
   /////////////////////////////////////////////////////////////////////////
   // Parameters.
   /////////////////////////////////////////////////////////////////////////

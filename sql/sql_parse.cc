@@ -3139,8 +3139,13 @@ mysql_create_routine(THD *thd, LEX *lex)
       return true;
   }
 
-  /* A routine in an external language needs its language plugin */
-  if (lex->sphead->is_external() && lex->sphead->resolve_language(thd))
+  /*
+    A routine in an external language needs its language plugin, and the
+    language must accept the body.
+  */
+  if (lex->sphead->is_external() &&
+      (lex->sphead->resolve_language(thd) ||
+       lex->sphead->compile_external(thd)))
     return true;
 
   const Lex_ident_routine name= Lex_ident_routine(*lex->sphead->name());

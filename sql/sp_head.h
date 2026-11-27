@@ -255,6 +255,20 @@ public:
   void set_external_body(THD *thd, const LEX_CSTRING &body,
                          const char *cpp_stmt_end);
   bool resolve_language(THD *thd);
+  bool compile_external(THD *thd);
+private:
+  bool execute_external(THD *thd);
+  /*
+    The compiled body of a routine in an external language, made by the
+    language plugin, and the reference to that plugin. The reference is
+    held as long as the compiled body exists and is released by the
+    server after the compiled body has been deleted.
+    Both are NULL if the routine is in SQL, if it has not been compiled
+    yet, or if its language plugin is not installed.
+  */
+  class Language_routine *m_language_routine= NULL;
+  plugin_ref m_language_plugin= NULL;
+public:
 
   /**
     Is this routine being executed?

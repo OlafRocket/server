@@ -50,9 +50,9 @@ ORDINAL_POSITION	PARAMETER_NAME	DATA_TYPE
 0	NULL	text
 1	a	int
 2	b	varchar
-# The execution is not implemented yet
 SELECT f1(1, 'x');
-ERROR 42000: This version of MariaDB doesn't yet support 'the execution of a routine in an external language'
+f1(1, 'x')
+hello
 # A routine in SQL has the language SQL
 CREATE FUNCTION f0() RETURNS INT RETURN 1;
 SELECT name, language FROM mysql.proc WHERE db = 'test' ORDER BY name;
@@ -152,8 +152,6 @@ AS $$
 def f(x):
     return x * 2;   # it's "half \n
 $$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
-SELECT f6(1);
-ERROR 42000: This version of MariaDB doesn't yet support 'the execution of a routine in an external language'
 disconnect con1;
 connection default;
 # The printed statement creates the same routine again
@@ -173,8 +171,6 @@ AS $$body of p1$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
 SELECT name, type, language, param_list, body FROM mysql.proc WHERE name = 'p1';
 name	type	language	param_list	body
 p1	PROCEDURE	TEST	IN a INT, OUT b VARCHAR(20), INOUT c DOUBLE	body of p1
-CALL p1(1, @b, @c);
-ERROR 42000: This version of MariaDB doesn't yet support 'the execution of a routine in an external language'
 # OR REPLACE, IF NOT EXISTS, DEFINER
 CREATE OR REPLACE DEFINER=root@localhost FUNCTION f1() RETURNS INT
 LANGUAGE TEST AS $$replaced$$;

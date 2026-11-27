@@ -1,0 +1,66 @@
+#
+# Routines in an external language when the language plugin goes away
+#
+CREATE FUNCTION f1() RETURNS VARCHAR(20) LANGUAGE TEST AS $$hello$$;
+CREATE FUNCTION f2() RETURNS VARCHAR(20) LANGUAGE TEST AS $$world$$;
+# con1 has f1 in its routine cache: the compiled routine holds a
+# reference to the plugin
+connect  con1,localhost,root,,;
+SELECT f1();
+f1()
+hello
+# The plugin is in use: it is marked as deleted and stays loaded
+connection default;
+UNINSTALL SONAME 'lang_test';
+Warnings:
+Warning	1620	Plugin is busy and will be uninstalled on shutdown
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE = 'LANGUAGE';
+PLUGIN_NAME	PLUGIN_STATUS
+TEST	DELETED
+# con1 can call the routine that it has compiled
+connection con1;
+SELECT f1();
+f1()
+hello
+# A routine that is loaded now gets no compiled body
+SELECT f2();
+ERROR HY000: Plugin 'TEST' is not loaded
+disconnect con1;
+# With the last compiled routine gone the plugin is unloaded
+connection default;
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE = 'LANGUAGE';
+PLUGIN_NAME	PLUGIN_STATUS
+# Without the plugin the routines can be shown and dropped. A call
+# and a new routine in the language are refused
+SHOW CREATE FUNCTION f1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f1`() RETURNS varchar(20) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $$hello$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT name, language, body FROM mysql.proc WHERE db = 'test' ORDER BY name;
+name	language	body
+f1	TEST	hello
+f2	TEST	world
+SELECT f1();
+ERROR HY000: Plugin 'TEST' is not loaded
+CREATE FUNCTION f3() RETURNS INT LANGUAGE TEST AS $$x$$;
+ERROR HY000: Plugin 'TEST' is not loaded
+DROP FUNCTION f2;
+# With the plugin back the routine works again in a new session
+INSTALL SONAME 'lang_test';
+connect  con2,localhost,root,,;
+SELECT f1();
+f1()
+hello
+disconnect con2;
+connection default;
+DROP FUNCTION f1;
+# Leave the server as the other tests expect it
+UNINSTALL SONAME 'lang_test';
+# restart
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE = 'LANGUAGE';
+PLUGIN_NAME	PLUGIN_STATUS
+TEST	ACTIVE

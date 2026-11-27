@@ -1,0 +1,163 @@
+#
+# Routines in an external language: the execution
+# The language TEST: a body "arg N" returns the parameter N, a body
+# "error" does not compile, any other body is returned as the result.
+#
+# A function returns a value. The server converts it to the declared
+# type of the result
+CREATE FUNCTION f_text() RETURNS VARCHAR(20) LANGUAGE TEST AS $$hello$$;
+CREATE FUNCTION f_num() RETURNS INT LANGUAGE TEST AS $$123$$;
+CREATE FUNCTION f_dec() RETURNS DECIMAL(10,2) LANGUAGE TEST AS $$1.5$$;
+SELECT f_text(), f_num() + 1, f_dec() * 2;
+f_text()	f_num() + 1	f_dec() * 2
+hello	124	3.00
+CREATE TABLE t0 AS SELECT f_text() AS a, f_num() AS b, f_dec() AS c;
+SHOW CREATE TABLE t0;
+Table	Create Table
+t0	CREATE TABLE `t0` (
+  `a` varchar(20) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` decimal(10,2) DEFAULT NULL
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+DROP TABLE t0;
+# Arguments arrive in the declared types of the parameters
+CREATE FUNCTION f_arg1(a INT, b VARCHAR(10)) RETURNS INT
+LANGUAGE TEST AS $$arg 1$$;
+CREATE FUNCTION f_arg2(a INT, b VARCHAR(10)) RETURNS VARCHAR(10)
+LANGUAGE TEST AS $$arg 2$$;
+SELECT f_arg1(42, 'x'), f_arg2(42, 'x');
+f_arg1(42, 'x')	f_arg2(42, 'x')
+42	x
+SELECT f_arg1('12', 34), f_arg2('12', 34);
+f_arg1('12', 34)	f_arg2('12', 34)
+12	34
+SELECT f_arg1(NULL, 'x') IS NULL, f_arg2(1, NULL) IS NULL;
+f_arg1(NULL, 'x') IS NULL	f_arg2(1, NULL) IS NULL
+1	1
+# Over the rows of a table
+CREATE TABLE t1 (a INT, b VARCHAR(10));
+INSERT INTO t1 VALUES (1, 'one'), (2, 'two'), (3, NULL), (NULL, 'none');
+SELECT a, b, f_arg1(a, b), f_arg2(a, b) FROM t1 ORDER BY a;
+a	b	f_arg1(a, b)	f_arg2(a, b)
+NULL	none	NULL	none
+1	one	1	one
+2	two	2	two
+3	NULL	3	NULL
+SELECT a FROM t1 WHERE f_arg1(a, b) >= 2 ORDER BY a;
+a
+2
+3
+SELECT f_arg2(a, b) AS g, COUNT(*) FROM t1 GROUP BY g ORDER BY g;
+g	COUNT(*)
+NULL	1
+none	1
+one	1
+two	1
+UPDATE t1 SET b= f_text() WHERE f_arg1(a, b) = 3;
+SELECT * FROM t1 ORDER BY a;
+a	b
+NULL	none
+1	one
+2	two
+3	hello
+# Errors of the call
+# Wrong number of arguments
+SELECT f_arg1(1);
+ERROR 42000: Incorrect number of arguments for FUNCTION test.f_arg1; expected 2, got 1
+# An argument that does not fit the parameter, in strict mode
+SELECT f_arg2(1, 'longer than ten');
+ERROR 22001: Data too long for column 'b' at row 1
+# A result that does not fit the type of the function, in strict mode
+CREATE FUNCTION f_bad() RETURNS INT LANGUAGE TEST AS $$hello$$;
+SELECT f_bad();
+ERROR 22007: Incorrect integer value: 'hello' for column ``.``.`f_bad()` at row 0
+# The sql_mode is the one of the definition, as for a routine in SQL
+SET sql_mode='';
+SELECT f_bad();
+ERROR 22007: Incorrect integer value: 'hello' for column ``.``.`f_bad()` at row 0
+CREATE FUNCTION f_lax() RETURNS INT LANGUAGE TEST AS $$hello$$;
+SET sql_mode=DEFAULT;
+SELECT f_lax();
+f_lax()
+0
+Warnings:
+Warning	1366	Incorrect integer value: 'hello' for column ``.``.`f_lax()` at row 0
+DROP FUNCTION f_lax;
+# An error reported by the language at the call
+CREATE FUNCTION f_arg9() RETURNS INT LANGUAGE TEST AS $$arg 9$$;
+SELECT f_arg9();
+ERROR HY000: Incorrect arguments to TEST routine: arg
+# An error of the language at CREATE refuses the statement
+CREATE FUNCTION f_err() RETURNS INT LANGUAGE TEST AS $$error$$;
+ERROR 42000: The body of a TEST routine does not compile near 'error' at line 1
+SELECT COUNT(*) FROM mysql.proc WHERE name = 'f_err';
+COUNT(*)
+0
+# In a view, a prepared statement, a routine in SQL
+CREATE VIEW v1 AS SELECT a, f_arg1(a, b) AS c, f_text() AS t FROM t1;
+SELECT * FROM v1 ORDER BY a;
+a	c	t
+NULL	NULL	hello
+1	1	hello
+2	2	hello
+3	3	hello
+PREPARE stmt FROM 'SELECT f_arg1(?, ?), f_arg2(?, ?)';
+SET @a= 5, @b= 'five';
+EXECUTE stmt USING @a, @b, @a, @b;
+f_arg1(?, ?)	f_arg2(?, ?)
+5	five
+SET @a= 6, @b= 'six';
+EXECUTE stmt USING @a, @b, @a, @b;
+f_arg1(?, ?)	f_arg2(?, ?)
+6	six
+DEALLOCATE PREPARE stmt;
+CREATE FUNCTION f_sql(x INT) RETURNS INT RETURN f_arg1(x, 'z') + 1;
+SELECT f_sql(10);
+f_sql(10)
+11
+CREATE PROCEDURE p_sql(OUT r VARCHAR(20))
+BEGIN
+SET r= CONCAT(f_text(), ' ', f_arg1(7, ''));
+END|
+CALL p_sql(@r);
+SELECT @r;
+@r
+hello 7
+# Another session compiles the routines when it loads them
+connect  con1,localhost,root,,;
+SELECT f_text(), f_arg1(3, 'q'), f_sql(1);
+f_text()	f_arg1(3, 'q')	f_sql(1)
+hello	3	2
+SELECT * FROM v1 ORDER BY a;
+a	c	t
+NULL	NULL	hello
+1	1	hello
+2	2	hello
+3	3	hello
+disconnect con1;
+connection default;
+# CREATE OR REPLACE and DROP take effect for the next call
+CREATE OR REPLACE FUNCTION f_text() RETURNS VARCHAR(20)
+LANGUAGE TEST AS $$replaced$$;
+SELECT f_text();
+f_text()
+replaced
+DROP FUNCTION f_text;
+SELECT f_text();
+ERROR 42000: FUNCTION test.f_text does not exist
+# A procedure. The language TEST has no procedures: the call fails
+# with the answer of the server for a language without them
+CREATE PROCEDURE p1(IN a INT, OUT b INT) LANGUAGE TEST AS $$body$$;
+CALL p1(1, @b);
+ERROR 42000: This version of MariaDB doesn't yet support 'a procedure in this routine language'
+DROP PROCEDURE p1;
+DROP PROCEDURE p_sql;
+DROP FUNCTION f_sql;
+DROP VIEW v1;
+DROP TABLE t1;
+DROP FUNCTION f_num;
+DROP FUNCTION f_dec;
+DROP FUNCTION f_arg1;
+DROP FUNCTION f_arg2;
+DROP FUNCTION f_arg9;
+DROP FUNCTION f_bad;

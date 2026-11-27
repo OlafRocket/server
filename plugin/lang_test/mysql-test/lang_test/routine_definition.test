@@ -23,8 +23,6 @@ SELECT ORDINAL_POSITION, PARAMETER_NAME, DATA_TYPE
 FROM INFORMATION_SCHEMA.PARAMETERS WHERE SPECIFIC_SCHEMA = 'test'
 ORDER BY ORDINAL_POSITION;
 
---echo # The execution is not implemented yet
---error ER_NOT_SUPPORTED_YET
 SELECT f1(1, 'x');
 
 --echo # A routine in SQL has the language SQL
@@ -73,8 +71,6 @@ SHOW CREATE FUNCTION f1;
 SHOW CREATE FUNCTION f4;
 SHOW CREATE FUNCTION f5;
 SHOW CREATE FUNCTION f6;
---error ER_NOT_SUPPORTED_YET
-SELECT f6(1);
 --disconnect con1
 --connection default
 
@@ -94,8 +90,6 @@ CREATE PROCEDURE p1(IN a INT, OUT b VARCHAR(20), INOUT c DOUBLE)
   LANGUAGE TEST AS $$body of p1$$;
 SHOW CREATE PROCEDURE p1;
 SELECT name, type, language, param_list, body FROM mysql.proc WHERE name = 'p1';
---error ER_NOT_SUPPORTED_YET
-CALL p1(1, @b, @c);
 
 --echo # OR REPLACE, IF NOT EXISTS, DEFINER
 

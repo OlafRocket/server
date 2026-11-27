@@ -1078,6 +1078,15 @@ Sp_handler::db_load_routine(THD *thd, const Database_qualified_name *name,
     (*sphp)->set_creation_ctx(creation_ctx);
     (*sphp)->optimize();
 
+    /* A routine in an external language: the language compiles the body */
+    if ((*sphp)->is_external() && (*sphp)->compile_external(thd))
+    {
+      sp_head::destroy(*sphp);
+      *sphp= NULL;
+      ret= SP_PARSE_ERROR;
+      goto end;
+    }
+
     if (type() == SP_TYPE_PACKAGE_BODY)
     {
       sp_package *package= (*sphp)->get_package();
