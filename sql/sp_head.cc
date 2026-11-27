@@ -1003,6 +1003,17 @@ bool sp_head::compile_external(THD *thd)
   DBUG_ASSERT(is_external());
   DBUG_ASSERT(!m_language_routine && !m_language_plugin);
 
+  /*
+    The server derives the properties of a routine in SQL from its
+    statements. The body of an external routine says nothing to the
+    server, so the declaration counts: a function that is not declared
+    DETERMINISTIC makes the statement that calls it unsafe for
+    statement-based logging, as a UDF does. With binlog_format=MIXED
+    such a statement is logged in row format.
+  */
+  if (m_handler->type() == SP_TYPE_FUNCTION && !m_chistics.detistic)
+    unsafe_flags|= (1U << Query_tables_list::BINLOG_STMT_UNSAFE_UDF);
+
   /* No LEX: the reference belongs to this object, not to a statement */
   plugin_ref plugin= my_plugin_lock_by_name(NULL, &m_chistics.language,
                                             MariaDB_LANGUAGE_PLUGIN);

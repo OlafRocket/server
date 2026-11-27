@@ -1,0 +1,57 @@
+--source include/not_embedded.inc
+
+--echo #
+--echo # Routines in an external language in a dump
+--echo #
+
+CREATE FUNCTION f1(a INT) RETURNS INT
+  LANGUAGE TEST DETERMINISTIC NO SQL COMMENT 'a test' AS $$arg 1$$;
+CREATE FUNCTION f2() RETURNS TEXT LANGUAGE TEST AS $x$a $$ b ;; c$x$;
+CREATE FUNCTION f3(x INT) RETURNS TEXT LANGUAGE TEST AS $$
+def f(x):
+    return x * 2;   # it's "half \n ;;
+$$;
+CREATE PROCEDURE p1(IN a INT, OUT b INT) LANGUAGE TEST AS $$body of p1$$;
+SET sql_mode=ORACLE;
+CREATE FUNCTION o1(a INT) RETURN INT LANGUAGE TEST AS $$arg 1$$;
+SET sql_mode=DEFAULT;
+
+CREATE TABLE before_dump AS
+  SELECT name, type, language, sql_data_access, is_deterministic, param_list,
+         returns, body, sql_mode, comment
+  FROM mysql.proc WHERE db = 'test';
+
+--echo # The dump
+
+--exec $MYSQL_DUMP --compact --skip-comments --routines --no-create-info --no-data test
+
+--echo # Dropped, restored from the dump with the command line client, and
+--echo # compared with the state before
+
+--exec $MYSQL_DUMP --routines --no-create-info --no-data test > $MYSQLTEST_VARDIR/tmp/routine_dump.sql
+DROP FUNCTION f1;
+DROP FUNCTION f2;
+DROP FUNCTION f3;
+DROP PROCEDURE p1;
+DROP FUNCTION o1;
+SELECT COUNT(*) FROM mysql.proc WHERE db = 'test';
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/routine_dump.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/routine_dump.sql
+
+SELECT COUNT(*) AS routines FROM mysql.proc WHERE db = 'test';
+SELECT COUNT(*) AS identical
+FROM mysql.proc p JOIN before_dump b
+  ON p.name = b.name AND p.type = b.type AND p.language = b.language
+ AND p.sql_data_access = b.sql_data_access
+ AND p.is_deterministic = b.is_deterministic
+ AND p.param_list = b.param_list AND p.returns = b.returns
+ AND p.body = b.body AND p.sql_mode = b.sql_mode AND p.comment = b.comment
+WHERE p.db = 'test';
+SELECT f1(5), f2(), o1(6);
+
+DROP TABLE before_dump;
+DROP FUNCTION f1;
+DROP FUNCTION f2;
+DROP FUNCTION f3;
+DROP PROCEDURE p1;
+DROP FUNCTION o1;

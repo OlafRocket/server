@@ -1,0 +1,91 @@
+include/master-slave.inc
+[connection master]
+#
+# Routines in an external language on a replica
+#
+CREATE FUNCTION f_det(a INT) RETURNS INT
+LANGUAGE TEST DETERMINISTIC NO SQL AS $$arg 1$$;
+CREATE FUNCTION f_nondet() RETURNS VARCHAR(30)
+LANGUAGE TEST NO SQL AS $x$not $$ deterministic$x$;
+CREATE FUNCTION f_lines(x INT) RETURNS TEXT LANGUAGE TEST NO SQL AS $$
+def f(x):
+    return x * 2;   # it's "half \n
+$$;
+CREATE PROCEDURE p1(IN a INT, OUT b INT) LANGUAGE TEST AS $$body of p1$$;
+CREATE TABLE t1 (a INT, b VARCHAR(30));
+# The definitions arrive on the replica as they are on the primary
+connection slave;
+SELECT name, type, language, is_deterministic, sql_data_access, body
+FROM mysql.proc WHERE db = 'test' ORDER BY name;
+name	type	language	is_deterministic	sql_data_access	body
+f_det	FUNCTION	TEST	YES	NO_SQL	arg 1
+f_lines	FUNCTION	TEST	NO	NO_SQL	
+def f(x):
+    return x * 2;   # it's "half \n
+
+f_nondet	FUNCTION	TEST	NO	NO_SQL	not $$ deterministic
+p1	PROCEDURE	TEST	NO	CONTAINS_SQL	body of p1
+SHOW CREATE FUNCTION f_nondet;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f_nondet	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f_nondet`() RETURNS varchar(30) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+    NO SQL
+AS $b1$not $$ deterministic$b1$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT f_det(7), f_nondet(), f_lines(1) = '\ndef f(x):\n    return x * 2;   # it''s "half \\n\n' AS body_is_exact;
+f_det(7)	f_nondet()	body_is_exact
+7	not $$ deterministic	1
+# Statements that call the functions, in each binlog format
+connection master;
+SET binlog_format=STATEMENT;
+INSERT INTO t1 VALUES (f_det(1), 'statement');
+INSERT INTO t1 VALUES (2, f_nondet());
+SET binlog_format=MIXED;
+INSERT INTO t1 VALUES (f_det(3), 'mixed');
+INSERT INTO t1 VALUES (4, f_nondet());
+SET binlog_format=ROW;
+INSERT INTO t1 VALUES (f_det(5), 'row');
+INSERT INTO t1 VALUES (6, f_nondet());
+SET binlog_format=DEFAULT;
+SELECT * FROM t1 ORDER BY a;
+a	b
+1	statement
+2	not $$ deterministic
+3	mixed
+4	not $$ deterministic
+5	row
+6	not $$ deterministic
+connection slave;
+SELECT * FROM t1 ORDER BY a;
+a	b
+1	statement
+2	not $$ deterministic
+3	mixed
+4	not $$ deterministic
+5	row
+6	not $$ deterministic
+include/diff_tables.inc [master:t1, slave:t1]
+# ALTER, CREATE OR REPLACE and DROP
+connection master;
+ALTER FUNCTION f_det COMMENT 'altered';
+CREATE OR REPLACE FUNCTION f_nondet() RETURNS VARCHAR(30)
+LANGUAGE TEST NO SQL AS $$replaced$$;
+DROP FUNCTION f_lines;
+DROP PROCEDURE p1;
+connection slave;
+SELECT name, type, language, body, comment
+FROM mysql.proc WHERE db = 'test' ORDER BY name;
+name	type	language	body	comment
+f_det	FUNCTION	TEST	arg 1	altered
+f_nondet	FUNCTION	TEST	replaced	
+SELECT f_nondet();
+f_nondet()
+replaced
+connection master;
+DROP FUNCTION f_det;
+DROP FUNCTION f_nondet;
+DROP TABLE t1;
+connection slave;
+SELECT COUNT(*) FROM mysql.proc WHERE db = 'test';
+COUNT(*)
+0
+include/rpl_end.inc
