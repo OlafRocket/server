@@ -1,0 +1,70 @@
+--source include/not_embedded.inc
+--source include/count_sessions.inc
+
+--echo #
+--echo # Routines in an external language when the language plugin goes away
+--echo #
+
+CREATE FUNCTION f1() RETURNS VARCHAR(20) LANGUAGE TEST AS $$hello$$;
+CREATE FUNCTION f2() RETURNS VARCHAR(20) LANGUAGE TEST AS $$world$$;
+
+--echo # con1 has f1 in its routine cache: the compiled routine holds a
+--echo # reference to the plugin
+
+--connect (con1,localhost,root,,)
+SELECT f1();
+
+--echo # The plugin is in use: it is marked as deleted and stays loaded
+
+--connection default
+UNINSTALL SONAME 'lang_test';
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE = 'LANGUAGE';
+
+--echo # con1 can call the routine that it has compiled
+
+--connection con1
+SELECT f1();
+--echo # A routine that is loaded now gets no compiled body
+--error ER_PLUGIN_IS_NOT_LOADED
+SELECT f2();
+--disconnect con1
+
+--echo # With the last compiled routine gone the plugin is unloaded
+
+--connection default
+--source include/wait_until_count_sessions.inc
+let $wait_condition=
+  SELECT COUNT(*) = 0 FROM INFORMATION_SCHEMA.PLUGINS
+  WHERE PLUGIN_TYPE = 'LANGUAGE';
+--source include/wait_condition.inc
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE = 'LANGUAGE';
+
+--echo # Without the plugin the routines can be shown and dropped. A call
+--echo # and a new routine in the language are refused
+
+SHOW CREATE FUNCTION f1;
+SELECT name, language, body FROM mysql.proc WHERE db = 'test' ORDER BY name;
+--error ER_PLUGIN_IS_NOT_LOADED
+SELECT f1();
+--error ER_PLUGIN_IS_NOT_LOADED
+CREATE FUNCTION f3() RETURNS INT LANGUAGE TEST AS $$x$$;
+DROP FUNCTION f2;
+
+--echo # With the plugin back the routine works again in a new session
+
+--replace_regex /\.dll/.so/
+INSTALL SONAME 'lang_test';
+--connect (con2,localhost,root,,)
+SELECT f1();
+--disconnect con2
+--connection default
+DROP FUNCTION f1;
+
+--echo # Leave the server as the other tests expect it
+--source include/wait_until_count_sessions.inc
+UNINSTALL SONAME 'lang_test';
+--source include/restart_mysqld.inc
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS
+WHERE PLUGIN_TYPE = 'LANGUAGE';

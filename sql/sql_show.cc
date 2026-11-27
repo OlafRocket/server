@@ -7537,7 +7537,21 @@ int store_schema_proc(THD *thd, TABLE *table, TABLE *proc_table,
                              proc_table->field[MYSQL_PROC_FIELD_BODY_UTF8]);
         table->field[15]->set_notnull();
       }
-      table->field[14]->store(STRING_WITH_LEN("SQL"), cs);
+      {
+        /* ROUTINE_BODY and EXTERNAL_LANGUAGE */
+        LEX_CSTRING language;
+        if (!proc_table->field[MYSQL_PROC_FIELD_LANGUAGE]->
+              val_str_nopad(thd->mem_root, &language) &&
+            language.length &&
+            !Lex_ident_ci(language).streq("SQL"_LEX_CSTRING))
+        {
+          table->field[14]->store(STRING_WITH_LEN("EXTERNAL"), cs);
+          table->field[17]->store(language.str, language.length, cs);
+          table->field[17]->set_notnull();
+        }
+        else
+          table->field[14]->store(STRING_WITH_LEN("SQL"), cs);
+      }
       table->field[18]->store(STRING_WITH_LEN("SQL"), cs);
       copy_field_as_string(table->field[19],
                            proc_table->field[MYSQL_PROC_FIELD_DETERMINISTIC]);

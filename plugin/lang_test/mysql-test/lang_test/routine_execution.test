@@ -1,0 +1,124 @@
+--echo #
+--echo # Routines in an external language: the execution
+--echo # The language TEST: a body "arg N" returns the parameter N, a body
+--echo # "error" does not compile, any other body is returned as the result.
+--echo #
+
+--echo # A function returns a value. The server converts it to the declared
+--echo # type of the result
+
+CREATE FUNCTION f_text() RETURNS VARCHAR(20) LANGUAGE TEST AS $$hello$$;
+CREATE FUNCTION f_num() RETURNS INT LANGUAGE TEST AS $$123$$;
+CREATE FUNCTION f_dec() RETURNS DECIMAL(10,2) LANGUAGE TEST AS $$1.5$$;
+SELECT f_text(), f_num() + 1, f_dec() * 2;
+CREATE TABLE t0 AS SELECT f_text() AS a, f_num() AS b, f_dec() AS c;
+SHOW CREATE TABLE t0;
+DROP TABLE t0;
+
+--echo # Arguments arrive in the declared types of the parameters
+
+CREATE FUNCTION f_arg1(a INT, b VARCHAR(10)) RETURNS INT
+  LANGUAGE TEST AS $$arg 1$$;
+CREATE FUNCTION f_arg2(a INT, b VARCHAR(10)) RETURNS VARCHAR(10)
+  LANGUAGE TEST AS $$arg 2$$;
+SELECT f_arg1(42, 'x'), f_arg2(42, 'x');
+SELECT f_arg1('12', 34), f_arg2('12', 34);
+SELECT f_arg1(NULL, 'x') IS NULL, f_arg2(1, NULL) IS NULL;
+
+--echo # Over the rows of a table
+
+CREATE TABLE t1 (a INT, b VARCHAR(10));
+INSERT INTO t1 VALUES (1, 'one'), (2, 'two'), (3, NULL), (NULL, 'none');
+SELECT a, b, f_arg1(a, b), f_arg2(a, b) FROM t1 ORDER BY a;
+SELECT a FROM t1 WHERE f_arg1(a, b) >= 2 ORDER BY a;
+SELECT f_arg2(a, b) AS g, COUNT(*) FROM t1 GROUP BY g ORDER BY g;
+UPDATE t1 SET b= f_text() WHERE f_arg1(a, b) = 3;
+SELECT * FROM t1 ORDER BY a;
+
+--echo # Errors of the call
+
+--echo # Wrong number of arguments
+--error ER_SP_WRONG_NO_OF_ARGS
+SELECT f_arg1(1);
+--echo # An argument that does not fit the parameter, in strict mode
+--error ER_DATA_TOO_LONG
+SELECT f_arg2(1, 'longer than ten');
+--echo # A result that does not fit the type of the function, in strict mode
+CREATE FUNCTION f_bad() RETURNS INT LANGUAGE TEST AS $$hello$$;
+--error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+SELECT f_bad();
+--echo # The sql_mode is the one of the definition, as for a routine in SQL
+SET sql_mode='';
+--error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+SELECT f_bad();
+CREATE FUNCTION f_lax() RETURNS INT LANGUAGE TEST AS $$hello$$;
+SET sql_mode=DEFAULT;
+SELECT f_lax();
+DROP FUNCTION f_lax;
+--echo # An error reported by the language at the call
+CREATE FUNCTION f_arg9() RETURNS INT LANGUAGE TEST AS $$arg 9$$;
+--error ER_WRONG_ARGUMENTS
+SELECT f_arg9();
+
+--echo # An error of the language at CREATE refuses the statement
+
+--error ER_PARSE_ERROR
+CREATE FUNCTION f_err() RETURNS INT LANGUAGE TEST AS $$error$$;
+SELECT COUNT(*) FROM mysql.proc WHERE name = 'f_err';
+
+--echo # In a view, a prepared statement, a routine in SQL
+
+CREATE VIEW v1 AS SELECT a, f_arg1(a, b) AS c, f_text() AS t FROM t1;
+SELECT * FROM v1 ORDER BY a;
+PREPARE stmt FROM 'SELECT f_arg1(?, ?), f_arg2(?, ?)';
+SET @a= 5, @b= 'five';
+EXECUTE stmt USING @a, @b, @a, @b;
+SET @a= 6, @b= 'six';
+EXECUTE stmt USING @a, @b, @a, @b;
+DEALLOCATE PREPARE stmt;
+CREATE FUNCTION f_sql(x INT) RETURNS INT RETURN f_arg1(x, 'z') + 1;
+SELECT f_sql(10);
+delimiter |;
+CREATE PROCEDURE p_sql(OUT r VARCHAR(20))
+BEGIN
+  SET r= CONCAT(f_text(), ' ', f_arg1(7, ''));
+END|
+delimiter ;|
+CALL p_sql(@r);
+SELECT @r;
+
+--echo # Another session compiles the routines when it loads them
+
+--connect (con1,localhost,root,,)
+SELECT f_text(), f_arg1(3, 'q'), f_sql(1);
+SELECT * FROM v1 ORDER BY a;
+--disconnect con1
+--connection default
+
+--echo # CREATE OR REPLACE and DROP take effect for the next call
+
+CREATE OR REPLACE FUNCTION f_text() RETURNS VARCHAR(20)
+  LANGUAGE TEST AS $$replaced$$;
+SELECT f_text();
+DROP FUNCTION f_text;
+--error ER_SP_DOES_NOT_EXIST
+SELECT f_text();
+
+--echo # A procedure. The language TEST has no procedures: the call fails
+--echo # with the answer of the server for a language without them
+
+CREATE PROCEDURE p1(IN a INT, OUT b INT) LANGUAGE TEST AS $$body$$;
+--error ER_NOT_SUPPORTED_YET
+CALL p1(1, @b);
+
+DROP PROCEDURE p1;
+DROP PROCEDURE p_sql;
+DROP FUNCTION f_sql;
+DROP VIEW v1;
+DROP TABLE t1;
+DROP FUNCTION f_num;
+DROP FUNCTION f_dec;
+DROP FUNCTION f_arg1;
+DROP FUNCTION f_arg2;
+DROP FUNCTION f_arg9;
+DROP FUNCTION f_bad;

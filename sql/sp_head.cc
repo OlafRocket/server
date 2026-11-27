@@ -36,6 +36,7 @@
 #include "sp_pcontext.h"
 #include "sp_rcontext.h"
 #include "sp_cache.h"
+#include <mysql/plugin_language.h>
 #include "set_var.h"
 #include "sql_parse.h"                          // cleanup_items
 #include "sql_base.h"                           // close_thread_tables
@@ -914,6 +915,193 @@ sp_head::set_stmt_end(THD *thd, const char *cpp_body_end)
 }
 
 
+/**
+  Set the body of a routine in an external language.
+
+  The body is the value of the string after AS. Unlike a body in SQL it is
+  not a part of the statement text: it is kept without its quotes and
+  byte for byte, in the character set of the client. The printer of the
+  routine quotes it again (Sp_handler::show_create_sp).
+
+  @param thd           Current thread
+  @param body          The value of the string
+  @param cpp_stmt_end  End of the statement in the pre-processed buffer
+*/
+
+void
+sp_head::set_external_body(THD *thd, const LEX_CSTRING &body,
+                           const char *cpp_stmt_end)
+{
+  Lex_input_stream *lip= & thd->m_parser_state->m_lip; /* shortcut */
+  LEX_STRING body_utf8;
+
+  if (m_param_begin && m_param_end)
+  {
+    m_params.length= m_param_end - m_param_begin;
+    m_params.str= thd->strmake(m_param_begin, m_params.length);
+  }
+
+  thd->lex->stmt_definition_end= cpp_stmt_end;
+
+  m_body= thd->strmake_lex_cstring(body);
+
+  if (!thd->convert_string(&body_utf8, &my_charset_utf8mb3_general_ci,
+                           body.str, body.length, thd->charset()))
+    m_body_utf8= Lex_cstring(body_utf8.str, body_utf8.length);
+
+  m_defstr= thd->strmake_lex_cstring_trim_whitespace(
+                   Lex_cstring(lip->get_cpp_buf(), cpp_stmt_end));
+}
+
+
+/**
+  Find the language plugin of an external routine that is being created,
+  and take the spelling of the language name from the plugin: the catalog
+  stores the name as the plugin has registered it.
+
+  The reference to the plugin stays with the LEX of the statement.
+
+  @retval false  OK
+  @retval true   No such language. An error is reported
+*/
+
+bool sp_head::resolve_language(THD *thd)
+{
+  DBUG_ASSERT(is_external());
+  plugin_ref plugin= my_plugin_lock_by_name(thd, &m_chistics.language,
+                                            MariaDB_LANGUAGE_PLUGIN);
+  /* A plugin that is being uninstalled is found by name: it is not usable */
+  if (!plugin || plugin_state(plugin) != PLUGIN_IS_READY)
+  {
+    my_error(ER_PLUGIN_IS_NOT_LOADED, MYF(0), m_chistics.language.str);
+    return true;
+  }
+  const LEX_CSTRING *name= plugin_name(plugin);
+  m_chistics.language.str= strmake_root(mem_root, name->str, name->length);
+  m_chistics.language.length= name->length;
+  return false;
+}
+
+
+/**
+  Compile the body of a routine in an external language.
+
+  Called after the definition has been parsed: when CREATE is executed,
+  where an error refuses the statement, and when the routine is loaded
+  into the routine cache of a session.
+
+  The language plugin is looked up by the name of the language. If it is
+  not installed, the routine stays without a compiled body: it can be
+  shown and dropped, and a call fails with ER_PLUGIN_IS_NOT_LOADED.
+
+  @retval false  OK, or the language plugin is not installed
+  @retval true   The body does not compile. The plugin has reported an error
+*/
+
+bool sp_head::compile_external(THD *thd)
+{
+  DBUG_ASSERT(is_external());
+  DBUG_ASSERT(!m_language_routine && !m_language_plugin);
+
+  /*
+    The server derives the properties of a routine in SQL from its
+    statements. The body of an external routine says nothing to the
+    server, so the declaration counts: a function that is not declared
+    DETERMINISTIC makes the statement that calls it unsafe for
+    statement-based logging, as a UDF does. With binlog_format=MIXED
+    such a statement is logged in row format.
+  */
+  if (m_handler->type() == SP_TYPE_FUNCTION && !m_chistics.detistic)
+    unsafe_flags|= (1U << Query_tables_list::BINLOG_STMT_UNSAFE_UDF);
+
+  /* No LEX: the reference belongs to this object, not to a statement */
+  plugin_ref plugin= my_plugin_lock_by_name(NULL, &m_chistics.language,
+                                            MariaDB_LANGUAGE_PLUGIN);
+  if (!plugin)
+    return false;
+  if (plugin_state(plugin) != PLUGIN_IS_READY)
+  {
+    /* The plugin is being uninstalled: no new user */
+    plugin_unlock(NULL, plugin);
+    return false;
+  }
+
+  Language_handler *handler=
+    reinterpret_cast<st_mariadb_language*>(plugin_decl(plugin)->info)->handler;
+  Stored_program_creation_ctx *creation_ctx= get_creation_ctx();
+
+  Language_routine_def def;
+  def.kind= m_handler;
+  def.db= m_db;
+  def.name= m_name;
+  def.body= m_body;
+  def.body_charset= creation_ctx ? creation_ctx->get_client_cs() :
+                                   thd->variables.character_set_client;
+  def.params= m_pcont;
+  def.returns= m_handler->type() == SP_TYPE_FUNCTION ?
+               &m_return_field_def : NULL;
+  def.chistics= &m_chistics;
+  def.sql_mode= m_sql_mode;
+  def.aggregate= m_chistics.agg_type == GROUP_AGGREGATE;
+
+  Language_routine *routine= handler->compile(thd, def);
+  if (!routine)
+  {
+    /* The plugin must report an error. Make sure that there is one */
+    if (!thd->is_error())
+      my_error(ER_SP_STORE_FAILED, MYF(0), m_handler->type_str(), m_name.str);
+    plugin_unlock(NULL, plugin);
+    return true;
+  }
+  m_language_routine= routine;
+  m_language_plugin= plugin;
+  return false;
+}
+
+
+/**
+  Run the body of a routine in an external language: the counterpart of
+  the loop over the instructions of a routine in SQL in sp_head::execute().
+
+  The server has stored the arguments in the fields of the parameters
+  (thd->spcont). A function stores its result in the field of the return
+  value, with the rules of an assignment to a variable of a routine:
+  in strict mode a value that does not fit is an error.
+
+  @retval false  OK
+  @retval true   Error, reported
+*/
+
+bool sp_head::execute_external(THD *thd)
+{
+  sp_rcontext *ctx= thd->spcont;
+
+  if (!m_language_routine)
+  {
+    my_error(ER_PLUGIN_IS_NOT_LOADED, MYF(0), m_chistics.language.str);
+    return true;
+  }
+
+  Language_call call;
+  call.params= ctx;
+  call.return_value= NULL;
+
+  if (m_handler->type() != SP_TYPE_FUNCTION)
+    return m_language_routine->call_procedure(thd, call) || thd->is_error();
+
+  call.return_value= ctx->return_value_fld();
+  DBUG_ASSERT(call.return_value);
+  {
+    Sp_eval_expr_state state(thd);
+    if (m_language_routine->call_function(thd, call) || thd->is_error())
+      return true;
+  }
+  ctx->return_value_is_set();
+  ctx->quit_func= true;
+  return false;
+}
+
+
 sp_head::~sp_head()
 {
   sp_instr *i;
@@ -921,6 +1109,20 @@ sp_head::~sp_head()
 
   /* sp_head::restore_thd_mem_root() must already have been called. */
   DBUG_ASSERT(m_thd == NULL);
+
+  /*
+    A routine in an external language: delete the compiled body, which is
+    code of the language plugin, and release the plugin after that. The
+    plugin can be unloaded as soon as the reference is released, so this
+    is done here, in the server, when no code of the plugin is running.
+  */
+  delete m_language_routine;
+  m_language_routine= NULL;
+  if (m_language_plugin)
+  {
+    plugin_unlock(NULL, m_language_plugin);
+    m_language_plugin= NULL;
+  }
 
   for (uint ip = 0 ; (i = get_instr(ip)) ; ip++)
     delete i;
@@ -1281,7 +1483,16 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
   thd->profiling.discard_current_query();
 #endif
   sp_instr *i;
+  i= NULL;
   DEBUG_SYNC(thd, "sp_head_execute_before_loop");
+  /*
+    A routine in an external language has no instructions: the language
+    plugin runs the body. Everything around the loop is the same; "i"
+    stays NULL, which the code after the loop takes as "no instruction".
+  */
+  if (is_external())
+    err_status= execute_external(thd);
+  else
   do
   {
 #if defined(ENABLED_PROFILING)
@@ -3006,6 +3217,12 @@ sp_head::set_chistics(const st_sp_chistics &chistics)
     m_chistics.comment.str= strmake_root(mem_root,
                                          m_chistics.comment.str,
                                          m_chistics.comment.length);
+  if (m_chistics.language.length == 0)
+    m_chistics.language.str= 0;
+  else
+    m_chistics.language.str= strmake_root(mem_root,
+                                          m_chistics.language.str,
+                                          m_chistics.language.length);
 }
 
 

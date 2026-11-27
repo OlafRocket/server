@@ -8625,8 +8625,63 @@ sp_head *LEX::make_sp_head_no_recursive(THD *thd, const sp_name *name,
 }
 
 
+bool LEX::sp_chistics_set_language(const LEX_CSTRING &name)
+{
+  if (sp_chistics.language.length)
+  {
+    my_error(ER_DUP_ARGUMENT, MYF(0), "LANGUAGE");
+    return true;
+  }
+  sp_chistics.language= name;
+  return false;
+}
+
+
+/**
+  The end of the definition of a routine in an external language:
+
+    CREATE ... LANGUAGE lang ... AS body
+
+  The body is a string. It is kept as it is and is not parsed here: the
+  language plugin compiles it when the routine is created and when it is
+  loaded.
+
+  @param thd           Current thread
+  @param body          The value of the string
+  @param cpp_stmt_end  End of the statement in the pre-processed buffer
+*/
+
+bool LEX::sp_body_finalize_external(THD *thd, const LEX_CSTRING &body,
+                                    const char *cpp_stmt_end)
+{
+  if (!sphead->is_external())
+  {
+    /* AS 'text' without LANGUAGE lang */
+    my_error(ER_WRONG_USAGE, MYF(0), "AS", "LANGUAGE SQL");
+    return true;
+  }
+  if (sphead->agg_type() == GROUP_AGGREGATE)
+  {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+             "AGGREGATE FUNCTION in an external language");
+    return true;
+  }
+  sphead->set_external_body(thd, body, cpp_stmt_end);
+  sphead->restore_thd_mem_root(thd);
+  if (sphead->m_handler->type() == SP_TYPE_FUNCTION)
+    (void) is_native_function_with_warn(thd, &sphead->m_name);
+  return false;
+}
+
+
 bool LEX::sp_body_finalize_routine(THD *thd)
 {
+  if (sp_chistics.language.length || sphead->is_external())
+  {
+    /* LANGUAGE lang with a body in SQL */
+    my_error(ER_WRONG_USAGE, MYF(0), "LANGUAGE", "a routine body in SQL");
+    return true;
+  }
   if (sphead->check_unresolved_goto())
     return true;
   sphead->set_stmt_end(thd, thd->m_parser_state->m_lip.get_cpp_tok_start());

@@ -1,0 +1,55 @@
+--source include/not_embedded.inc
+--source include/have_log_bin.inc
+--source include/have_binlog_format_mixed.inc
+
+--echo #
+--echo # Routines in an external language and the binary log
+--echo #
+
+call mtr.add_suppression("Unsafe statement written to the binary log using statement format");
+
+--echo # CREATE is logged as the server prints the routine: with the name of
+--echo # the language as registered and with the body in dollar quotes
+
+RESET MASTER;
+CREATE FUNCTION f_det(a INT) RETURNS INT
+  language test DETERMINISTIC NO SQL AS 'arg 1';
+CREATE FUNCTION f_nondet() RETURNS VARCHAR(30)
+  LANGUAGE TEST NO SQL AS $x$not $$ deterministic$x$;
+ALTER FUNCTION f_det COMMENT 'altered';
+--source include/show_binlog_events.inc
+
+--echo # A function that is not declared DETERMINISTIC makes the calling
+--echo # statement unsafe: binlog_format=MIXED logs it in row format.
+--echo # A statement with a DETERMINISTIC function is logged as a statement
+
+CREATE TABLE t1 (a INT, b VARCHAR(30));
+RESET MASTER;
+INSERT INTO t1 VALUES (f_det(1), 'deterministic');
+INSERT INTO t1 VALUES (2, f_nondet());
+--source include/show_binlog_events.inc
+
+--echo # binlog_format=STATEMENT gives the warning for an unsafe statement
+
+SET binlog_format=STATEMENT;
+INSERT INTO t1 VALUES (f_det(3), 'deterministic');
+INSERT INTO t1 VALUES (4, f_nondet());
+SET binlog_format=MIXED;
+SELECT * FROM t1 ORDER BY a;
+
+--echo # With log_bin_trust_function_creators=0 a function needs a
+--echo # declaration that makes it safe, as a function in SQL does
+
+SET @save_trust= @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators= 0;
+--error ER_BINLOG_UNSAFE_ROUTINE
+CREATE FUNCTION f_untrusted() RETURNS INT LANGUAGE TEST AS $$1$$;
+CREATE FUNCTION f_trusted1() RETURNS INT LANGUAGE TEST DETERMINISTIC AS $$1$$;
+CREATE FUNCTION f_trusted2() RETURNS INT LANGUAGE TEST NO SQL AS $$1$$;
+SET GLOBAL log_bin_trust_function_creators= @save_trust;
+
+DROP FUNCTION f_trusted1;
+DROP FUNCTION f_trusted2;
+DROP FUNCTION f_det;
+DROP FUNCTION f_nondet;
+DROP TABLE t1;

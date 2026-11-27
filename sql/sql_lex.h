@@ -1808,6 +1808,11 @@ struct st_sp_chistics
   bool detistic;
   enum enum_sp_data_access daccess;
   enum enum_sp_aggregate_type agg_type;
+  /*
+    The language of an external routine: the name of a language plugin.
+    Empty for a routine in SQL.
+  */
+  LEX_CSTRING language;
   void init() { bzero(this, sizeof(*this)); }
   void set(const st_sp_chistics &other) { *this= other; }
   bool read_from_mysql_proc_row(THD *thd, TABLE *table);
@@ -4223,6 +4228,9 @@ public:
                                      const Sp_handler *sph,
                                      enum_sp_aggregate_type agg_type);
   bool sp_body_finalize_routine(THD *);
+  bool sp_body_finalize_external(THD *, const LEX_CSTRING &body,
+                                 const char *cpp_stmt_end);
+  bool sp_chistics_set_language(const LEX_CSTRING &name);
   bool sp_body_finalize_trigger(THD *);
   bool sp_body_finalize_event(THD *);
   bool sp_body_finalize_function(THD *);
