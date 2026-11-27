@@ -1,0 +1,317 @@
+#
+# Routines in an external language: the definition
+#   CREATE ... LANGUAGE lang ... AS body
+# The language TEST comes from the plugin lang_test.
+#
+# A function. The body is stored as it is, without the quotes
+CREATE FUNCTION f1(a INT, b VARCHAR(10)) RETURNS TEXT
+LANGUAGE TEST DETERMINISTIC NO SQL COMMENT 'a test'
+  AS $$hello$$;
+SHOW CREATE FUNCTION f1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f1`(a INT, b VARCHAR(10)) RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+    NO SQL
+    DETERMINISTIC
+    COMMENT 'a test'
+AS $$hello$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT db, name, type, language, sql_data_access, is_deterministic,
+param_list, returns, body, body_utf8, comment
+FROM mysql.proc WHERE db = 'test';
+db	test
+name	f1
+type	FUNCTION
+language	TEST
+sql_data_access	NO_SQL
+is_deterministic	YES
+param_list	a INT, b VARCHAR(10)
+returns	text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+body	hello
+body_utf8	hello
+comment	a test
+SELECT ROUTINE_NAME, ROUTINE_TYPE, DATA_TYPE, ROUTINE_BODY,
+ROUTINE_DEFINITION, EXTERNAL_NAME, EXTERNAL_LANGUAGE, PARAMETER_STYLE,
+IS_DETERMINISTIC, SQL_DATA_ACCESS
+FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = 'test';
+ROUTINE_NAME	f1
+ROUTINE_TYPE	FUNCTION
+DATA_TYPE	text
+ROUTINE_BODY	EXTERNAL
+ROUTINE_DEFINITION	hello
+EXTERNAL_NAME	NULL
+EXTERNAL_LANGUAGE	TEST
+PARAMETER_STYLE	SQL
+IS_DETERMINISTIC	YES
+SQL_DATA_ACCESS	NO SQL
+SELECT ORDINAL_POSITION, PARAMETER_NAME, DATA_TYPE
+FROM INFORMATION_SCHEMA.PARAMETERS WHERE SPECIFIC_SCHEMA = 'test'
+ORDER BY ORDINAL_POSITION;
+ORDINAL_POSITION	PARAMETER_NAME	DATA_TYPE
+0	NULL	text
+1	a	int
+2	b	varchar
+# The execution is not implemented yet
+SELECT f1(1, 'x');
+ERROR 42000: This version of MariaDB doesn't yet support 'the execution of a routine in an external language'
+# A routine in SQL has the language SQL
+CREATE FUNCTION f0() RETURNS INT RETURN 1;
+SELECT name, language FROM mysql.proc WHERE db = 'test' ORDER BY name;
+name	language
+f0	SQL
+f1	TEST
+SELECT ROUTINE_NAME, ROUTINE_BODY, EXTERNAL_LANGUAGE
+FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = 'test'
+ORDER BY ROUTINE_NAME;
+ROUTINE_NAME	ROUTINE_BODY	EXTERNAL_LANGUAGE
+f0	SQL	NULL
+f1	EXTERNAL	TEST
+DROP FUNCTION f0;
+# The name of the language is stored as the plugin has registered it.
+# The body can be an ordinary string. Characteristics in any order
+CREATE FUNCTION f2() RETURNS INT
+SQL SECURITY INVOKER language test READS SQL DATA AS 'arg 1';
+SHOW CREATE FUNCTION f2;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f2	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f2`() RETURNS int(11)
+    LANGUAGE TEST
+    READS SQL DATA
+    SQL SECURITY INVOKER
+AS $$arg 1$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT name, language, body FROM mysql.proc WHERE name = 'f2';
+name	language	body
+f2	TEST	arg 1
+# The printed statement quotes the body with a delimiter that does not
+# end the string early
+CREATE FUNCTION f3() RETURNS TEXT LANGUAGE TEST AS $x$a $$ b$x$;
+SHOW CREATE FUNCTION f3;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f3	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f3`() RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $b1$a $$ b$b1$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+CREATE FUNCTION f4() RETURNS TEXT LANGUAGE TEST AS $x$ends with a dollar$$x$;
+SHOW CREATE FUNCTION f4;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f4	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f4`() RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $b1$ends with a dollar$$b1$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+CREATE FUNCTION f5() RETURNS TEXT LANGUAGE TEST AS $x$a $$ b $b1$ c$x$;
+SHOW CREATE FUNCTION f5;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f5	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f5`() RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $b2$a $$ b $b1$ c$b2$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT name, body FROM mysql.proc WHERE name IN ('f3', 'f4', 'f5') ORDER BY name;
+name	body
+f3	a $$ b
+f4	ends with a dollar$
+f5	a $$ b $b1$ c
+# A body with lines, leading spaces, quotes, a comment start, a
+# semicolon and a backslash
+CREATE FUNCTION f6(x INT) RETURNS INT LANGUAGE TEST AS $$
+def f(x):
+    return x * 2;   # it's "half \n
+$$;
+SHOW CREATE FUNCTION f6;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f6	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f6`(x INT) RETURNS int(11)
+    LANGUAGE TEST
+AS $$
+def f(x):
+    return x * 2;   # it's "half \n
+$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT body = '\ndef f(x):\n    return x * 2;   # it''s "half \\n\n' AS body_is_exact
+FROM mysql.proc WHERE name = 'f6';
+body_is_exact
+1
+# Another session loads the routines from the catalog: the server
+# prints the definition and parses it again
+connect  con1,localhost,root,,;
+SHOW CREATE FUNCTION f1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f1`(a INT, b VARCHAR(10)) RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+    NO SQL
+    DETERMINISTIC
+    COMMENT 'a test'
+AS $$hello$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE FUNCTION f4;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f4	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f4`() RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $b1$ends with a dollar$$b1$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE FUNCTION f5;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f5	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f5`() RETURNS text CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $b2$a $$ b $b1$ c$b2$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE FUNCTION f6;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f6	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f6`(x INT) RETURNS int(11)
+    LANGUAGE TEST
+AS $$
+def f(x):
+    return x * 2;   # it's "half \n
+$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT f6(1);
+ERROR 42000: This version of MariaDB doesn't yet support 'the execution of a routine in an external language'
+disconnect con1;
+connection default;
+# The printed statement creates the same routine again
+DROP FUNCTION f6;
+SELECT body = '\ndef f(x):\n    return x * 2;   # it''s "half \\n\n' AS body_is_exact
+FROM mysql.proc WHERE name = 'f6';
+body_is_exact
+1
+# A procedure
+CREATE PROCEDURE p1(IN a INT, OUT b VARCHAR(20), INOUT c DOUBLE)
+LANGUAGE TEST AS $$body of p1$$;
+SHOW CREATE PROCEDURE p1;
+Procedure	sql_mode	Create Procedure	character_set_client	collation_connection	Database Collation
+p1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` PROCEDURE `p1`(IN a INT, OUT b VARCHAR(20), INOUT c DOUBLE)
+    LANGUAGE TEST
+AS $$body of p1$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SELECT name, type, language, param_list, body FROM mysql.proc WHERE name = 'p1';
+name	type	language	param_list	body
+p1	PROCEDURE	TEST	IN a INT, OUT b VARCHAR(20), INOUT c DOUBLE	body of p1
+CALL p1(1, @b, @c);
+ERROR 42000: This version of MariaDB doesn't yet support 'the execution of a routine in an external language'
+# OR REPLACE, IF NOT EXISTS, DEFINER
+CREATE OR REPLACE DEFINER=root@localhost FUNCTION f1() RETURNS INT
+LANGUAGE TEST AS $$replaced$$;
+SHOW CREATE FUNCTION f1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f1`() RETURNS int(11)
+    LANGUAGE TEST
+AS $$replaced$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+CREATE FUNCTION IF NOT EXISTS f1() RETURNS INT LANGUAGE TEST AS $$not this$$;
+Warnings:
+Note	1304	FUNCTION f1 already exists
+SELECT name, body FROM mysql.proc WHERE name = 'f1';
+name	body
+f1	replaced
+# ALTER changes characteristics. It does not change the language
+ALTER FUNCTION f1 COMMENT 'altered' SQL SECURITY INVOKER;
+SHOW CREATE FUNCTION f1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+f1	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`localhost` FUNCTION `f1`() RETURNS int(11)
+    LANGUAGE TEST
+    SQL SECURITY INVOKER
+    COMMENT 'altered'
+AS $$replaced$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+ALTER FUNCTION f1 LANGUAGE TEST;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near 'TEST' at line 1
+ALTER FUNCTION f1 LANGUAGE SQL;
+SELECT name, language FROM mysql.proc WHERE name = 'f1';
+name	language
+f1	TEST
+# Errors
+# No such language
+CREATE FUNCTION e1() RETURNS INT LANGUAGE nosuch AS $$x$$;
+ERROR HY000: Plugin 'nosuch' is not loaded
+# A language with a body in SQL
+CREATE FUNCTION e1() RETURNS INT LANGUAGE TEST RETURN 1;
+ERROR HY000: Incorrect usage of LANGUAGE and a routine body in SQL
+CREATE PROCEDURE e1() LANGUAGE TEST BEGIN END;
+ERROR HY000: Incorrect usage of LANGUAGE and a routine body in SQL
+# A string as the body without a language
+CREATE FUNCTION e1() RETURNS INT AS $$x$$;
+ERROR HY000: Incorrect usage of AS and LANGUAGE SQL
+CREATE FUNCTION e1() RETURNS INT LANGUAGE SQL AS $$x$$;
+ERROR HY000: Incorrect usage of AS and LANGUAGE SQL
+CREATE PROCEDURE e1() AS $$x$$;
+ERROR HY000: Incorrect usage of AS and LANGUAGE SQL
+# The language twice
+CREATE FUNCTION e1() RETURNS INT LANGUAGE TEST LANGUAGE TEST AS $$x$$;
+ERROR HY000: Option 'LANGUAGE' used twice in statement
+# No body
+CREATE FUNCTION e1() RETURNS INT LANGUAGE TEST;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near '' at line 1
+# An aggregate function
+CREATE AGGREGATE FUNCTION e1(x INT) RETURNS INT LANGUAGE TEST AS $$x$$;
+ERROR 42000: This version of MariaDB doesn't yet support 'AGGREGATE FUNCTION in an external language'
+SELECT COUNT(*) FROM mysql.proc WHERE name = 'e1';
+COUNT(*)
+0
+# sql_mode=ORACLE: AS and IS, a routine without parentheses
+SET sql_mode=ORACLE;
+CREATE FUNCTION o1(a INT) RETURN INT LANGUAGE TEST AS $$arg 1$$;
+CREATE FUNCTION o2 RETURN VARCHAR(10) LANGUAGE TEST IS $$text$$;
+CREATE PROCEDURE o3(a IN INT, b OUT INT) LANGUAGE TEST AS $$body$$;
+CREATE PROCEDURE o4 LANGUAGE TEST IS $$body$$;
+SHOW CREATE FUNCTION o1;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+o1	PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT	CREATE DEFINER="root"@"localhost" FUNCTION "o1"(a INT) RETURN int(11)
+    LANGUAGE TEST
+AS $$arg 1$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE FUNCTION o2;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+o2	PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT	CREATE DEFINER="root"@"localhost" FUNCTION "o2"() RETURN varchar(10) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $$text$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE PROCEDURE o3;
+Procedure	sql_mode	Create Procedure	character_set_client	collation_connection	Database Collation
+o3	PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT	CREATE DEFINER="root"@"localhost" PROCEDURE "o3"(a IN INT, b OUT INT)
+    LANGUAGE TEST
+AS $$body$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE PROCEDURE o4;
+Procedure	sql_mode	Create Procedure	character_set_client	collation_connection	Database Collation
+o4	PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT	CREATE DEFINER="root"@"localhost" PROCEDURE "o4"()
+    LANGUAGE TEST
+AS $$body$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+CREATE PROCEDURE o5 AS $$x$$;
+ERROR HY000: Incorrect usage of AS and LANGUAGE SQL
+# A routine in SQL is as before
+CREATE FUNCTION o5 RETURN INT LANGUAGE TEST AS
+BEGIN
+RETURN 1;
+END;
+/
+ERROR HY000: Incorrect usage of LANGUAGE and a routine body in SQL
+CREATE PROCEDURE o6 AS
+BEGIN
+NULL;
+END;
+/
+CALL o6;
+SET sql_mode=DEFAULT;
+# Loaded in another session, in the default sql_mode
+connect  con1,localhost,root,,;
+SHOW CREATE FUNCTION o2;
+Function	sql_mode	Create Function	character_set_client	collation_connection	Database Collation
+o2	PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT	CREATE DEFINER="root"@"localhost" FUNCTION "o2"() RETURN varchar(10) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci
+    LANGUAGE TEST
+AS $$text$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+SHOW CREATE PROCEDURE o4;
+Procedure	sql_mode	Create Procedure	character_set_client	collation_connection	Database Collation
+o4	PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT	CREATE DEFINER="root"@"localhost" PROCEDURE "o4"()
+    LANGUAGE TEST
+AS $$body$$	latin1	latin1_swedish_ci	utf8mb4_uca1400_ai_ci
+disconnect con1;
+connection default;
+SELECT name, type, language, sql_mode LIKE '%ORACLE%' AS oracle_mode
+FROM mysql.proc WHERE db = 'test' ORDER BY name;
+name	type	language	oracle_mode
+f1	FUNCTION	TEST	0
+f2	FUNCTION	TEST	0
+f3	FUNCTION	TEST	0
+f4	FUNCTION	TEST	0
+f5	FUNCTION	TEST	0
+f6	FUNCTION	TEST	0
+o1	FUNCTION	TEST	1
+o2	FUNCTION	TEST	1
+o3	PROCEDURE	TEST	1
+o4	PROCEDURE	TEST	1
+o6	PROCEDURE	SQL	1
+p1	PROCEDURE	TEST	0
+DROP FUNCTION f1;
+DROP FUNCTION f2;
+DROP FUNCTION f3;
+DROP FUNCTION f4;
+DROP FUNCTION f5;
+DROP FUNCTION f6;
+DROP PROCEDURE p1;
+DROP FUNCTION o1;
+DROP FUNCTION o2;
+DROP PROCEDURE o3;
+DROP PROCEDURE o4;
+DROP PROCEDURE o6;

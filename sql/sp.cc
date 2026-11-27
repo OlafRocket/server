@@ -149,8 +149,8 @@ TABLE_FIELD_TYPE proc_table_fields[MYSQL_PROC_FIELD_COUNT] =
   },
   {
     { STRING_WITH_LEN("language") },
-    { STRING_WITH_LEN("enum('SQL')") },
-    { NULL, 0 }
+    { STRING_WITH_LEN("varchar(64)") },
+    { STRING_WITH_LEN("utf8mb") }
   },
   {
     { STRING_WITH_LEN("sql_data_access") },
@@ -612,6 +612,15 @@ Sp_handler::db_find_routine_aux(THD *thd,
 bool st_sp_chistics::read_from_mysql_proc_row(THD *thd, TABLE *table)
 {
   LEX_CSTRING str;
+
+  /* The language: the name of a language plugin, or SQL */
+  if (table->field[MYSQL_PROC_FIELD_LANGUAGE]->val_str_nopad(thd->mem_root,
+                                                             &str))
+    return true;
+  if (!str.length || Lex_ident_ci(str).streq("SQL"_LEX_CSTRING))
+    language= null_clex_str;
+  else
+    language= str;
 
   if (table->field[MYSQL_PROC_FIELD_ACCESS]->val_str_nopad(thd->mem_root,
                                                            &str))
@@ -1439,6 +1448,13 @@ Sp_handler::sp_create_routine(THD *thd, const sp_head *sp) const
       store_failed= store_failed ||
         table->field[MYSQL_PROC_FIELD_ACCESS]->
           store((longlong)sp->daccess(), TRUE);
+    }
+
+    if (sp->is_external())
+    {
+      store_failed= store_failed ||
+        table->field[MYSQL_PROC_FIELD_LANGUAGE]->
+          store(sp->language(), system_charset_info);
     }
 
     store_failed= store_failed ||
@@ -3161,6 +3177,79 @@ int Sp_handler::sp_cache_package_routine(THD *thd,
 
 
 /**
+  Append the body of an external routine as a dollar-quoted string:
+  $$body$$, or $bN$body$bN$ with the first N for which the string ends
+  at its closing delimiter and not before it.
+
+  @retval false  OK
+  @retval true   Out of memory
+*/
+
+static bool append_dollar_quoted_body(String *buf, const LEX_CSTRING &body)
+{
+  char delim[32];
+  size_t delim_length;
+
+  for (uint n= 0; ; n++)
+  {
+    if (n)
+      delim_length= my_snprintf(delim, sizeof(delim), "$b%u$", n);
+    else
+    {
+      delim[0]= delim[1]= '$';
+      delim_length= 2;
+    }
+    /*
+      Search the delimiter in the body followed by the delimiter. It must
+      not occur before the end of the body. This covers a body that ends
+      with a part of the delimiter, like "a$" with "$$".
+    */
+    size_t pos;
+    for (pos= 0; pos < body.length; pos++)
+    {
+      size_t i;
+      for (i= 0; i < delim_length; i++)
+      {
+        const char c= pos + i < body.length ?
+                      body.str[pos + i] : delim[pos + i - body.length];
+        if (c != delim[i])
+          break;
+      }
+      if (i == delim_length)
+        break;                                  // Found: try another tag
+    }
+    if (pos == body.length)
+      break;
+  }
+  return buf->append(delim, delim_length) ||
+         buf->append(body.str, body.length) ||
+         buf->append(delim, delim_length);
+}
+
+
+/**
+  Append the name of a routine language: as it is if it is a regular
+  identifier, quoted otherwise.
+*/
+
+static void append_language_name(THD *thd, String *buf,
+                                 const LEX_CSTRING &name)
+{
+  for (size_t i= 0; i < name.length; i++)
+  {
+    const char c= name.str[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+          (i && c >= '0' && c <= '9')))
+    {
+      append_identifier(thd, buf, &name);
+      return;
+    }
+  }
+  buf->append(name.str, name.length);
+}
+
+
+/**
   Generates the CREATE... string from the table information.
 
   @return
@@ -3220,6 +3309,12 @@ Sp_handler::show_create_sp(THD *thd, String *buf,
     buf->append(returns.str, returns.length);   // Not \0 terminated
   }
   buf->append('\n');
+  if (chistics.language.length)
+  {
+    buf->append(STRING_WITH_LEN("    LANGUAGE "));
+    append_language_name(thd, buf, chistics.language);
+    buf->append('\n');
+  }
   switch (chistics.daccess) {
   case SP_NO_SQL:
     buf->append(STRING_WITH_LEN("    NO SQL\n"));
@@ -3239,6 +3334,15 @@ Sp_handler::show_create_sp(THD *thd, String *buf,
     buf->append(STRING_WITH_LEN("    DETERMINISTIC\n"));
   append_suid(buf, chistics.suid);
   append_comment(buf, chistics.comment);
+  if (chistics.language.length)
+  {
+    /*
+      A routine in an external language: the catalog has the body without
+      quotes. The dollar quoting needs no escaping in any sql_mode.
+    */
+    return buf->append(STRING_WITH_LEN("AS ")) ||
+           append_dollar_quoted_body(buf, body);
+  }
   buf->append(body.str, body.length);           // Not \0 terminated
   return false;
 }

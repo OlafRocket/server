@@ -3139,6 +3139,10 @@ mysql_create_routine(THD *thd, LEX *lex)
       return true;
   }
 
+  /* A routine in an external language needs its language plugin */
+  if (lex->sphead->is_external() && lex->sphead->resolve_language(thd))
+    return true;
+
   const Lex_ident_routine name= Lex_ident_routine(*lex->sphead->name());
 #ifdef HAVE_DLOPEN
   if (lex->sphead->m_handler->type() == SP_TYPE_FUNCTION)

@@ -246,6 +246,15 @@ public:
   bool detistic() const { return m_chistics.detistic; }
   enum_sp_data_access daccess() const { return m_chistics.daccess; }
   enum_sp_aggregate_type agg_type() const { return m_chistics.agg_type; }
+  /*
+    A routine in an external language: its body is not SQL. It has no
+    instructions; a language plugin runs the body.
+  */
+  bool is_external() const { return m_chistics.language.length != 0; }
+  const LEX_CSTRING &language() const { return m_chistics.language; }
+  void set_external_body(THD *thd, const LEX_CSTRING &body,
+                         const char *cpp_stmt_end);
+  bool resolve_language(THD *thd);
 
   /**
     Is this routine being executed?

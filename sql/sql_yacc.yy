@@ -2095,6 +2095,8 @@ rule:
 
 %ifdef MARIADB
 %type <NONE> sp_tail_standalone
+%type <NONE> sf_body_standalone
+%type <NONE> sp_body_standalone
 %type <NONE> sp_unlabeled_block_not_atomic
 %type <NONE> sp_proc_stmt_in_returns_clause
 %type <lex_str> sp_label
@@ -2110,6 +2112,8 @@ rule:
 %type <NONE> set_assign_lvalue_function
 %type <spvar_mode> sp_opt_inout
 %type <NONE> sp_tail_standalone
+%type <NONE> sf_body_standalone
+%type <NONE> sp_body_standalone
 %type <NONE> sp_labelable_stmt
 %type <lex_str> label_declaration_oracle
 %type <lex_str> labels_declaration_oracle
@@ -3458,6 +3462,12 @@ sp_chistic:
 sp_c_chistic:
           sp_chistic            { }
         | opt_not DETERMINISTIC_SYM { Lex->sp_chistics.detistic= ! $1; }
+        | LANGUAGE_SYM ident
+          {
+            /* An external routine: the name of a language plugin */
+            if (unlikely(Lex->sp_chistics_set_language($2)))
+              MYSQL_YYABORT;
+          }
         ;
 
 sp_suid:
@@ -19949,9 +19959,26 @@ sf_c_chistics_and_body_standalone:
             Lex->sphead->set_c_chistics(Lex->sp_chistics);
             Lex->sphead->set_body_start(thd, YYLIP->get_cpp_tok_start());
           }
+          sf_body_standalone
+        ;
+
+sf_body_standalone:
           sp_proc_stmt_in_returns_clause force_lookahead
           {
             if (unlikely(Lex->sp_body_finalize_function(thd)))
+              MYSQL_YYABORT;
+          }
+        | AS TEXT_STRING
+          {
+            /*
+              LANGUAGE lang AS body: a function in an external language.
+              The statement ends after the string. No lookahead is forced:
+              the end is taken from the lexer, whether the parser has read
+              the next token or not.
+            */
+            if (unlikely(Lex->sp_body_finalize_external(thd, $2,
+                           yychar == YYEMPTY ? YYLIP->get_cpp_ptr() :
+                                               YYLIP->get_cpp_tok_start())))
               MYSQL_YYABORT;
           }
         ;
@@ -19970,9 +19997,26 @@ sp_tail_standalone:
             Lex->sphead->set_c_chistics(Lex->sp_chistics);
             Lex->sphead->set_body_start(thd, YYLIP->get_cpp_tok_start());
           }
+          sp_body_standalone
+        ;
+
+sp_body_standalone:
           sp_proc_stmt force_lookahead
           {
             if (unlikely(Lex->sp_body_finalize_procedure(thd)))
+              MYSQL_YYABORT;
+          }
+        | AS TEXT_STRING
+          {
+            /*
+              LANGUAGE lang AS body: a procedure in an external language.
+              The statement ends after the string. No lookahead is forced:
+              the end is taken from the lexer, whether the parser has read
+              the next token or not.
+            */
+            if (unlikely(Lex->sp_body_finalize_external(thd, $2,
+                           yychar == YYEMPTY ? YYLIP->get_cpp_ptr() :
+                                               YYLIP->get_cpp_tok_start())))
               MYSQL_YYABORT;
           }
         ;
@@ -20873,9 +20917,21 @@ sf_c_chistics_and_body_standalone:
             lex->sphead->set_c_chistics(lex->sp_chistics);
             lex->sphead->set_body_start(thd, YYLIP->get_cpp_tok_start());
           }
-          sp_tail_is sp_body force_lookahead
+          sp_tail_is sf_body_standalone
+        ;
+
+sf_body_standalone:
+          sp_body force_lookahead
           {
             if (unlikely(Lex->sp_body_finalize_function(thd)))
+              MYSQL_YYABORT;
+          }
+        | TEXT_STRING
+          {
+            /* LANGUAGE lang AS body: a function in an external language */
+            if (unlikely(Lex->sp_body_finalize_external(thd, $1,
+                           yychar == YYEMPTY ? YYLIP->get_cpp_ptr() :
+                                               YYLIP->get_cpp_tok_start())))
               MYSQL_YYABORT;
           }
         ;
@@ -20895,10 +20951,22 @@ sp_tail_standalone:
             Lex->sphead->set_body_start(thd, YYLIP->get_cpp_tok_start());
           }
           sp_tail_is
+          sp_body_standalone
+        ;
+
+sp_body_standalone:
           sp_body
           opt_trailing_sp_name
           {
-            if (unlikely(Lex->sp_body_finalize_procedure_standalone(thd, $8)))
+            if (unlikely(Lex->sp_body_finalize_procedure_standalone(thd, $2)))
+              MYSQL_YYABORT;
+          }
+        | TEXT_STRING
+          {
+            /* LANGUAGE lang AS body: a procedure in an external language */
+            if (unlikely(Lex->sp_body_finalize_external(thd, $1,
+                           yychar == YYEMPTY ? YYLIP->get_cpp_ptr() :
+                                               YYLIP->get_cpp_tok_start())))
               MYSQL_YYABORT;
           }
         ;

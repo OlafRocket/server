@@ -1,0 +1,196 @@
+--echo #
+--echo # Routines in an external language: the definition
+--echo #   CREATE ... LANGUAGE lang ... AS body
+--echo # The language TEST comes from the plugin lang_test.
+--echo #
+
+--echo # A function. The body is stored as it is, without the quotes
+
+CREATE FUNCTION f1(a INT, b VARCHAR(10)) RETURNS TEXT
+  LANGUAGE TEST DETERMINISTIC NO SQL COMMENT 'a test'
+  AS $$hello$$;
+SHOW CREATE FUNCTION f1;
+--vertical_results
+SELECT db, name, type, language, sql_data_access, is_deterministic,
+       param_list, returns, body, body_utf8, comment
+FROM mysql.proc WHERE db = 'test';
+SELECT ROUTINE_NAME, ROUTINE_TYPE, DATA_TYPE, ROUTINE_BODY,
+       ROUTINE_DEFINITION, EXTERNAL_NAME, EXTERNAL_LANGUAGE, PARAMETER_STYLE,
+       IS_DETERMINISTIC, SQL_DATA_ACCESS
+FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = 'test';
+--horizontal_results
+SELECT ORDINAL_POSITION, PARAMETER_NAME, DATA_TYPE
+FROM INFORMATION_SCHEMA.PARAMETERS WHERE SPECIFIC_SCHEMA = 'test'
+ORDER BY ORDINAL_POSITION;
+
+--echo # The execution is not implemented yet
+--error ER_NOT_SUPPORTED_YET
+SELECT f1(1, 'x');
+
+--echo # A routine in SQL has the language SQL
+CREATE FUNCTION f0() RETURNS INT RETURN 1;
+SELECT name, language FROM mysql.proc WHERE db = 'test' ORDER BY name;
+SELECT ROUTINE_NAME, ROUTINE_BODY, EXTERNAL_LANGUAGE
+FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = 'test'
+ORDER BY ROUTINE_NAME;
+DROP FUNCTION f0;
+
+--echo # The name of the language is stored as the plugin has registered it.
+--echo # The body can be an ordinary string. Characteristics in any order
+
+CREATE FUNCTION f2() RETURNS INT
+  SQL SECURITY INVOKER language test READS SQL DATA AS 'arg 1';
+SHOW CREATE FUNCTION f2;
+SELECT name, language, body FROM mysql.proc WHERE name = 'f2';
+
+--echo # The printed statement quotes the body with a delimiter that does not
+--echo # end the string early
+
+CREATE FUNCTION f3() RETURNS TEXT LANGUAGE TEST AS $x$a $$ b$x$;
+SHOW CREATE FUNCTION f3;
+CREATE FUNCTION f4() RETURNS TEXT LANGUAGE TEST AS $x$ends with a dollar$$x$;
+SHOW CREATE FUNCTION f4;
+CREATE FUNCTION f5() RETURNS TEXT LANGUAGE TEST AS $x$a $$ b $b1$ c$x$;
+SHOW CREATE FUNCTION f5;
+SELECT name, body FROM mysql.proc WHERE name IN ('f3', 'f4', 'f5') ORDER BY name;
+
+--echo # A body with lines, leading spaces, quotes, a comment start, a
+--echo # semicolon and a backslash
+
+CREATE FUNCTION f6(x INT) RETURNS INT LANGUAGE TEST AS $$
+def f(x):
+    return x * 2;   # it's "half \n
+$$;
+SHOW CREATE FUNCTION f6;
+SELECT body = '\ndef f(x):\n    return x * 2;   # it''s "half \\n\n' AS body_is_exact
+FROM mysql.proc WHERE name = 'f6';
+
+--echo # Another session loads the routines from the catalog: the server
+--echo # prints the definition and parses it again
+
+--connect (con1,localhost,root,,)
+SHOW CREATE FUNCTION f1;
+SHOW CREATE FUNCTION f4;
+SHOW CREATE FUNCTION f5;
+SHOW CREATE FUNCTION f6;
+--error ER_NOT_SUPPORTED_YET
+SELECT f6(1);
+--disconnect con1
+--connection default
+
+--echo # The printed statement creates the same routine again
+
+--let $definition= query_get_value(SHOW CREATE FUNCTION f6, Create Function, 1)
+DROP FUNCTION f6;
+--disable_query_log
+--eval $definition
+--enable_query_log
+SELECT body = '\ndef f(x):\n    return x * 2;   # it''s "half \\n\n' AS body_is_exact
+FROM mysql.proc WHERE name = 'f6';
+
+--echo # A procedure
+
+CREATE PROCEDURE p1(IN a INT, OUT b VARCHAR(20), INOUT c DOUBLE)
+  LANGUAGE TEST AS $$body of p1$$;
+SHOW CREATE PROCEDURE p1;
+SELECT name, type, language, param_list, body FROM mysql.proc WHERE name = 'p1';
+--error ER_NOT_SUPPORTED_YET
+CALL p1(1, @b, @c);
+
+--echo # OR REPLACE, IF NOT EXISTS, DEFINER
+
+CREATE OR REPLACE DEFINER=root@localhost FUNCTION f1() RETURNS INT
+  LANGUAGE TEST AS $$replaced$$;
+SHOW CREATE FUNCTION f1;
+CREATE FUNCTION IF NOT EXISTS f1() RETURNS INT LANGUAGE TEST AS $$not this$$;
+SELECT name, body FROM mysql.proc WHERE name = 'f1';
+
+--echo # ALTER changes characteristics. It does not change the language
+
+ALTER FUNCTION f1 COMMENT 'altered' SQL SECURITY INVOKER;
+SHOW CREATE FUNCTION f1;
+--error ER_PARSE_ERROR
+ALTER FUNCTION f1 LANGUAGE TEST;
+ALTER FUNCTION f1 LANGUAGE SQL;
+SELECT name, language FROM mysql.proc WHERE name = 'f1';
+
+--echo # Errors
+
+--echo # No such language
+--error ER_PLUGIN_IS_NOT_LOADED
+CREATE FUNCTION e1() RETURNS INT LANGUAGE nosuch AS $$x$$;
+--echo # A language with a body in SQL
+--error ER_WRONG_USAGE
+CREATE FUNCTION e1() RETURNS INT LANGUAGE TEST RETURN 1;
+--error ER_WRONG_USAGE
+CREATE PROCEDURE e1() LANGUAGE TEST BEGIN END;
+--echo # A string as the body without a language
+--error ER_WRONG_USAGE
+CREATE FUNCTION e1() RETURNS INT AS $$x$$;
+--error ER_WRONG_USAGE
+CREATE FUNCTION e1() RETURNS INT LANGUAGE SQL AS $$x$$;
+--error ER_WRONG_USAGE
+CREATE PROCEDURE e1() AS $$x$$;
+--echo # The language twice
+--error ER_DUP_ARGUMENT
+CREATE FUNCTION e1() RETURNS INT LANGUAGE TEST LANGUAGE TEST AS $$x$$;
+--echo # No body
+--error ER_PARSE_ERROR
+CREATE FUNCTION e1() RETURNS INT LANGUAGE TEST;
+--echo # An aggregate function
+--error ER_NOT_SUPPORTED_YET
+CREATE AGGREGATE FUNCTION e1(x INT) RETURNS INT LANGUAGE TEST AS $$x$$;
+SELECT COUNT(*) FROM mysql.proc WHERE name = 'e1';
+
+--echo # sql_mode=ORACLE: AS and IS, a routine without parentheses
+
+SET sql_mode=ORACLE;
+CREATE FUNCTION o1(a INT) RETURN INT LANGUAGE TEST AS $$arg 1$$;
+CREATE FUNCTION o2 RETURN VARCHAR(10) LANGUAGE TEST IS $$text$$;
+CREATE PROCEDURE o3(a IN INT, b OUT INT) LANGUAGE TEST AS $$body$$;
+CREATE PROCEDURE o4 LANGUAGE TEST IS $$body$$;
+SHOW CREATE FUNCTION o1;
+SHOW CREATE FUNCTION o2;
+SHOW CREATE PROCEDURE o3;
+SHOW CREATE PROCEDURE o4;
+--error ER_WRONG_USAGE
+CREATE PROCEDURE o5 AS $$x$$;
+--echo # A routine in SQL is as before
+delimiter /;
+--error ER_WRONG_USAGE
+CREATE FUNCTION o5 RETURN INT LANGUAGE TEST AS
+BEGIN
+  RETURN 1;
+END;
+/
+CREATE PROCEDURE o6 AS
+BEGIN
+  NULL;
+END;
+/
+delimiter ;/
+CALL o6;
+SET sql_mode=DEFAULT;
+
+--echo # Loaded in another session, in the default sql_mode
+--connect (con1,localhost,root,,)
+SHOW CREATE FUNCTION o2;
+SHOW CREATE PROCEDURE o4;
+--disconnect con1
+--connection default
+
+SELECT name, type, language, sql_mode LIKE '%ORACLE%' AS oracle_mode
+FROM mysql.proc WHERE db = 'test' ORDER BY name;
+
+DROP FUNCTION f1;
+DROP FUNCTION f2;
+DROP FUNCTION f3;
+DROP FUNCTION f4;
+DROP FUNCTION f5;
+DROP FUNCTION f6;
+DROP PROCEDURE p1;
+DROP FUNCTION o1;
+DROP FUNCTION o2;
+DROP PROCEDURE o3;
+DROP PROCEDURE o4;
+DROP PROCEDURE o6;

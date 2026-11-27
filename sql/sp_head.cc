@@ -914,6 +914,73 @@ sp_head::set_stmt_end(THD *thd, const char *cpp_body_end)
 }
 
 
+/**
+  Set the body of a routine in an external language.
+
+  The body is the value of the string after AS. Unlike a body in SQL it is
+  not a part of the statement text: it is kept without its quotes and
+  byte for byte, in the character set of the client. The printer of the
+  routine quotes it again (Sp_handler::show_create_sp).
+
+  @param thd           Current thread
+  @param body          The value of the string
+  @param cpp_stmt_end  End of the statement in the pre-processed buffer
+*/
+
+void
+sp_head::set_external_body(THD *thd, const LEX_CSTRING &body,
+                           const char *cpp_stmt_end)
+{
+  Lex_input_stream *lip= & thd->m_parser_state->m_lip; /* shortcut */
+  LEX_STRING body_utf8;
+
+  if (m_param_begin && m_param_end)
+  {
+    m_params.length= m_param_end - m_param_begin;
+    m_params.str= thd->strmake(m_param_begin, m_params.length);
+  }
+
+  thd->lex->stmt_definition_end= cpp_stmt_end;
+
+  m_body= thd->strmake_lex_cstring(body);
+
+  if (!thd->convert_string(&body_utf8, &my_charset_utf8mb3_general_ci,
+                           body.str, body.length, thd->charset()))
+    m_body_utf8= Lex_cstring(body_utf8.str, body_utf8.length);
+
+  m_defstr= thd->strmake_lex_cstring_trim_whitespace(
+                   Lex_cstring(lip->get_cpp_buf(), cpp_stmt_end));
+}
+
+
+/**
+  Find the language plugin of an external routine that is being created,
+  and take the spelling of the language name from the plugin: the catalog
+  stores the name as the plugin has registered it.
+
+  The reference to the plugin stays with the LEX of the statement.
+
+  @retval false  OK
+  @retval true   No such language. An error is reported
+*/
+
+bool sp_head::resolve_language(THD *thd)
+{
+  DBUG_ASSERT(is_external());
+  plugin_ref plugin= my_plugin_lock_by_name(thd, &m_chistics.language,
+                                            MariaDB_LANGUAGE_PLUGIN);
+  if (!plugin)
+  {
+    my_error(ER_PLUGIN_IS_NOT_LOADED, MYF(0), m_chistics.language.str);
+    return true;
+  }
+  const LEX_CSTRING *name= plugin_name(plugin);
+  m_chistics.language.str= strmake_root(mem_root, name->str, name->length);
+  m_chistics.language.length= name->length;
+  return false;
+}
+
+
 sp_head::~sp_head()
 {
   sp_instr *i;
@@ -1158,6 +1225,14 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
     DBUG_RETURN(TRUE);
 
   opt_trace_disable_if_no_security_context_access(thd);
+
+  if (is_external())
+  {
+    /* The dispatch to the language plugin is not implemented yet */
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+             "the execution of a routine in an external language");
+    DBUG_RETURN(TRUE);
+  }
 
   /* init per-instruction memroot */
   init_sql_alloc(key_memory_sp_head_execute_root, &execute_mem_root,
@@ -3006,6 +3081,12 @@ sp_head::set_chistics(const st_sp_chistics &chistics)
     m_chistics.comment.str= strmake_root(mem_root,
                                          m_chistics.comment.str,
                                          m_chistics.comment.length);
+  if (m_chistics.language.length == 0)
+    m_chistics.language.str= 0;
+  else
+    m_chistics.language.str= strmake_root(mem_root,
+                                          m_chistics.language.str,
+                                          m_chistics.language.length);
 }
 
 

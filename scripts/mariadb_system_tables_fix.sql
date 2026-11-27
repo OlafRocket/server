@@ -573,6 +573,9 @@ ALTER TABLE proc ADD path text COLLATE utf8mb3_bin DEFAULT 'CURRENT_SCHEMA' NOT 
 
 ALTER TABLE proc MODIFY path TEXT COLLATE utf8mb3_bin DEFAULT 'CURRENT_SCHEMA' NOT NULL;
 
+# The language of a routine: SQL, or the name of a language plugin
+ALTER TABLE proc MODIFY language varchar(64) DEFAULT 'SQL' NOT NULL;
+
 # Update definer of Add/DropGeometryColumn procedures to 'mariadb.sys'
 # To consider the scenarios in MDEV-23102, only update the definer when it's 'root'
 UPDATE proc SET Definer = 'mariadb.sys@localhost' WHERE Definer = 'root@localhost' AND Name = 'AddGeometryColumn';
